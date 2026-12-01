@@ -65,7 +65,7 @@ class Command[T]:
     def parse_output(self, output: list[str]) -> T:  # noqa: ARG002
         """Parse command output."""
         # Disable mypy to have cleaner code in child classes.
-        return None  # ty: ignore[invalid-return-type]
+        return None  # ty: ignore[invalid-explicit-return]
 
 
 @dataclass
