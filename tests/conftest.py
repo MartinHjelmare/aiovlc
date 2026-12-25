@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
+import contextlib
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from aiovlc.client import Client
+
+from .fake_server import FakeVLCServer
 
 
 @pytest.fixture(name="transport")
@@ -32,3 +35,33 @@ async def client_connected_fixture(client: Client) -> Client:
     """Mock a connected client."""
     await client.connect()
     return client
+
+
+@pytest.fixture(name="fake_server")
+async def fake_server_fixture() -> AsyncGenerator[FakeVLCServer]:
+    """Run a fake VLC telnet server."""
+    async with FakeVLCServer("test-password") as server:
+        yield server
+
+
+@pytest.fixture(name="stream_client")
+async def stream_client_fixture(fake_server: FakeVLCServer) -> AsyncGenerator[Client]:
+    """Return a client for the fake server, that is not connected."""
+    client = Client(
+        fake_server.password,
+        host="127.0.0.1",
+        port=fake_server.port,
+        timeout=1,
+    )
+    yield client
+    # A client that was never connected raises RuntimeError.
+    with contextlib.suppress(RuntimeError):
+        await client.disconnect()
+
+
+@pytest.fixture(name="stream_client_logged_in")
+async def stream_client_logged_in_fixture(stream_client: Client) -> Client:
+    """Return a client that is connected and logged in to the fake server."""
+    await stream_client.connect()
+    await stream_client.login()
+    return stream_client

@@ -8,7 +8,10 @@ from unittest.mock import AsyncMock, call
 import pytest
 
 from aiovlc.client import Client
-from aiovlc.exceptions import ConnectError, ConnectReadError
+from aiovlc.exceptions import AuthError, CommandError, ConnectError, ConnectReadError
+from aiovlc.model.command import Command
+
+from .fake_server import FakeVLCServer
 
 
 async def test_client_connect_disconnect(transport: AsyncMock, client: Client) -> None:
@@ -157,3 +160,161 @@ async def test_client_write_failure(transport: AsyncMock, client: Client) -> Non
 
     assert mock_writer.close.call_count == 1
     assert mock_writer.wait_closed.call_count == 1
+
+
+async def test_login(stream_client: Client) -> None:
+    """Test login with the correct password."""
+    await stream_client.connect()
+
+    output = await stream_client.login()
+
+    assert output.response == "Welcome, Master"
+
+
+async def test_login_wrong_password(stream_client: Client) -> None:
+    """Test login with a wrong password."""
+    stream_client.password = "wrong-password"  # noqa: S105
+    await stream_client.connect()
+
+    with pytest.raises(AuthError):
+        await stream_client.login()
+
+
+async def test_commands_stopped(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test commands in sequence when the player is stopped."""
+    client = stream_client_logged_in
+
+    status = await client.status()
+    assert status.audio_volume == 0
+    assert status.state == "stopped"
+    assert status.input_loc is None
+    assert (await client.get_length()).length == 0
+    assert (await client.get_time()).time == 0
+    assert (await client.info()).data == {}
+    assert (await client.volume()).audio_volume == 0
+
+    assert fake_server.commands == [
+        "status",
+        "get_length",
+        "get_time",
+        "info",
+        "volume",
+    ]
+
+
+async def test_commands_playing(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test commands in sequence when the player is playing."""
+    client = stream_client_logged_in
+    fake_server.responses |= {
+        "status": (
+            b"( new input: file:///music/test.wav )\r\n"
+            b"( audio volume: 256 )\r\n"
+            b"( state playing )\r\n"
+        ),
+        "get_length": b"120\r\n",
+        "get_time": b"12\r\n",
+        "info": (
+            b"+----[ Meta data ]\r\n"
+            b"|\r\n"
+            b"| filename: test.wav\r\n"
+            b"|\r\n"
+            b"+----[ Stream 0 ]\r\n"
+            b"|\r\n"
+            b"| Channels: Mono\r\n"
+            b"| Type: Audio\r\n"
+            b"|\r\n"
+            b"+----[ end of stream info ]\r\n"
+        ),
+    }
+
+    status = await client.status()
+    assert status.audio_volume == 256
+    assert status.state == "playing"
+    assert status.input_loc == "file:///music/test.wav"
+    assert (await client.get_length()).length == 120
+    assert (await client.get_time()).time == 12
+    assert (await client.info()).data == {
+        "data": {"filename": "test.wav"},
+        0: {"Channels": "Mono", "Type": "Audio"},
+    }
+
+
+async def test_command_without_output(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test commands that have no output."""
+    await stream_client_logged_in.add("file:///music/test.wav")
+    await stream_client_logged_in.set_volume(300)
+    await stream_client_logged_in.pause()
+
+    assert fake_server.commands == [
+        "add file:///music/test.wav",
+        "volume 300",
+        "pause",
+    ]
+
+
+async def test_unknown_command(stream_client_logged_in: Client) -> None:
+    """Test that the client can be used after an unknown command."""
+    command = Command[None]()
+    command.prefix = "bogus"
+
+    with pytest.raises(CommandError, match="Unknown Command"):
+        await command.send(stream_client_logged_in)
+
+    assert (await stream_client_logged_in.status()).state == "stopped"
+
+
+async def test_server_closes_connection(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a connection closed during a command raises an error."""
+    fake_server.close_on.add("status")
+
+    with pytest.raises(ConnectReadError) as err:
+        await stream_client_logged_in.status()
+
+    assert err.value.partial_bytes == b""
+
+
+async def test_response_timeout(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a response slower than the timeout raises an error."""
+    stream_client_logged_in.timeout = 0.05  # ty: ignore[invalid-assignment]
+    fake_server.delays["status"] = 0.5
+
+    with pytest.raises(ConnectError, match="Failed to read") as err:
+        await stream_client_logged_in.status()
+
+    assert isinstance(err.value.__cause__, TimeoutError)
+
+
+async def test_reconnect(fake_server: FakeVLCServer, stream_client: Client) -> None:
+    """Test connect, disconnect and connect again."""
+    for _ in range(2):
+        async with stream_client:
+            await stream_client.login()
+            await stream_client.status()
+
+    assert fake_server.commands == ["status", "status"]
+
+
+async def test_connect_refused(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test connect when no server listens on the port."""
+    await fake_server.stop()
+
+    with pytest.raises(ConnectError, match="Failed to connect"):
+        await stream_client.connect()
