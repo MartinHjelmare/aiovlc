@@ -20,6 +20,35 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 DEFAULT_COMMAND_READ_TERMINATOR = "> "
+LINE_BREAKS = ("\r", "\n")
+
+
+def has_line_break(value: str) -> bool:
+    """Return True if the value contains a line break.
+
+    VLC runs each line as a command, so a line break in a parameter
+    would let the text after it run as another command.
+    """
+    return any(line_break in value for line_break in LINE_BREAKS)
+
+
+def check_no_line_break(name: str, value: object) -> str:
+    """Raise if a string parameter contains a line break."""
+    string_value = str(value)
+    if has_line_break(string_value):
+        raise CommandParameterError(f"Parameter {name} must not contain line breaks")
+    return string_value
+
+
+def check_password(password: object) -> str:
+    """Raise AuthError if the password contains a line break.
+
+    The error message does not contain the password.
+    """
+    string_password = str(password)
+    if has_line_break(string_password):
+        raise AuthError("The password must not contain line breaks.")
+    return string_password
 
 
 @dataclass
@@ -82,7 +111,8 @@ class Add(Command[None]):
 
     def build_command(self) -> str:
         """Return the full command string."""
-        return f"{self.prefix} {self.playlist_item}\n"
+        playlist_item = check_no_line_break("playlist_item", self.playlist_item)
+        return f"{self.prefix} {playlist_item}\n"
 
 
 @dataclass
@@ -101,7 +131,8 @@ class Enqueue(Command[None]):
 
     def build_command(self) -> str:
         """Return the full command string."""
-        return f"{self.prefix} {self.playlist_item}\n"
+        playlist_item = check_no_line_break("playlist_item", self.playlist_item)
+        return f"{self.prefix} {playlist_item}\n"
 
 
 @dataclass
@@ -255,7 +286,8 @@ class Password(Command[PasswordOutput]):
 
     def build_command(self) -> str:
         """Return the full command string."""
-        return f"{self.prefix}{self.password}\n"
+        password = check_password(self.password)
+        return f"{self.prefix}{password}\n"
 
     def parse_output(self, output: list[str]) -> PasswordOutput:
         """Parse command output."""
@@ -276,6 +308,9 @@ class Password(Command[PasswordOutput]):
 
     async def send(self, client: Client) -> PasswordOutput:
         """Send the command."""
+        # Check the password before the prompt is read,
+        # so that a refused password does not consume the prompt.
+        check_password(self.password)
         await client.read("Password: ")
         password_output = await super().send(client)
         if DEFAULT_COMMAND_READ_TERMINATOR in password_output.response:
@@ -442,7 +477,7 @@ class SetVolume(Command[None]):
 
     prefix = "volume"
     volume: int
-    VALID_VOLUME = range(500)
+    VALID_VOLUME = range(501)
 
     def build_command(self) -> str:
         """Return the full command string."""

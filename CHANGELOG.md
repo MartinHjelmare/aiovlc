@@ -2,6 +2,23 @@
 
 <!-- version list -->
 
+## v0.8.2 (2026-12-25)
+
+### Bug Fixes
+
+- Refuse line breaks in command parameters
+  ([#398](https://github.com/MartinHjelmare/aiovlc/pull/398),
+  [`aea2575`](https://github.com/MartinHjelmare/aiovlc/commit/aea25756708f18e824dfe851656ea8bfb62631d6))
+
+
+## v0.8.1 (2026-12-25)
+
+### Bug Fixes
+
+- Permit volume 500 ([#396](https://github.com/MartinHjelmare/aiovlc/pull/396),
+  [`3382735`](https://github.com/MartinHjelmare/aiovlc/commit/3382735b54531414987f9533fb25f3919ab97623))
+
+
 ## v0.8.0 (2026-10-21)
 
 ### Features
