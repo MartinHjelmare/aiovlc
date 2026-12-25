@@ -200,32 +200,72 @@ class Info(Command[InfoOutput]):
         """Parse command output."""
         data: dict[str | int, dict[str, str | int | float]] = {}
         section: int | str = "unknown"
+        # The key and the raw value of the last value line,
+        # so that a value with a line break can be joined.
+        last_value: tuple[str, str] | None = None
+        # Output with no info line at all is not info output,
+        # for example the late response of another command.
+        has_info_line = False
+        unexpected_line: str | None = None
         for line in output:
-            if line[0] == "+":
+            has_info_line = has_info_line or line.startswith(("+----[", "|"))
+            if line.startswith("+----[") and "end of stream info" in line:
+                last_value = None
+            elif line.startswith("+----["):
                 # Example: "+----[ Stream 5 ]" or "+----[ Meta data ]"  # noqa: ERA001
-                if "end of stream info" in line:
-                    continue
-                section = line.split("[")[1].replace("]", "").strip().split(" ")[1]
-                with contextlib.suppress(ValueError):
-                    section = int(section)
-                data[section] = {}
-            elif line[0] == "|":
+                last_value = None
+                section = _parse_info_section(line)
+                data.setdefault(section, {})
+            elif line.startswith("|"):
                 # Example: "| Description: Closed captions 4"  # noqa: ERA001
-                if len(line[2:]) == 0:
+                last_value = None
+                key, separator, raw_value = line[2:].partition(":")
+                if not separator:
                     continue
-                value: int | float | str = "unknown"
-                key, value = line[2:].split(":", 1)
-                try:
-                    value = int(value)
-                except ValueError:
-                    try:
-                        value = float(value)
-                    except ValueError:
-                        value = value.strip()
-                data[section][key.strip()] = value
-            else:
-                raise CommandParseError(f"Unexpected line in info output: {line}")
+                key = key.strip()
+                last_value = (key, raw_value)
+                data.setdefault(section, {})[key] = _parse_info_value(raw_value)
+            elif last_value is not None:
+                # The line is a continuation of a value with a line break.
+                key, raw_value = last_value
+                raw_value = f"{raw_value}\n{line}"
+                last_value = (key, raw_value)
+                data[section][key] = _parse_info_value(raw_value)
+            elif line:
+                LOGGER.debug("Skipping unexpected line in info output: %s", line)
+                if unexpected_line is None:
+                    unexpected_line = line
+        if not has_info_line and unexpected_line is not None:
+            raise CommandParseError(
+                f"Unexpected line in info output: {unexpected_line}",
+            )
         return InfoOutput(data=data)
+
+
+def _parse_info_section(line: str) -> int | str:
+    """Parse the section name of an info section line.
+
+    Use the second word of the name, for example "0" in "Stream 0",
+    or the full name if it has one word.
+    """
+    words = line.removeprefix("+----[").replace("]", "").split()
+    if not words:
+        raise CommandParseError(f"Unexpected section in info output: {line}")
+    section: int | str = words[1] if len(words) > 1 else words[0]
+    with contextlib.suppress(ValueError):
+        section = int(section)
+    return section
+
+
+def _parse_info_value(value: str) -> int | float | str:
+    """Parse an info value."""
+    try:
+        return int(value)
+    except ValueError:
+        try:
+            return float(value)
+        except ValueError:
+            return value.strip()
 
 
 @dataclass
@@ -392,11 +432,13 @@ class Status(Command[StatusOutput]):
         if len(output) == 3:
             input_loc_item = output.pop(0)
             input_loc = "%20".join(input_loc_item.split(" ")[3:-1])
-        if len(output) == 2:
+        if len(output) != 2:
+            raise CommandParseError("Could not get status.")
+        try:
             audio_volume = int(float(output[0].split(" ")[3].replace(",", ".")))
             state = output[1].split(" ")[2]
-        else:
-            raise CommandParseError("Could not get status.")
+        except (IndexError, OverflowError, ValueError) as err:
+            raise CommandParseError("Could not get status.") from err
         return StatusOutput(audio_volume=audio_volume, state=state, input_loc=input_loc)
 
 
@@ -424,7 +466,7 @@ class Volume(Command[VolumeOutput]):
         """Parse command output."""
         try:
             audio_volume = int(float(output[0].replace(",", ".")))
-        except (IndexError, ValueError) as err:
+        except (IndexError, OverflowError, ValueError) as err:
             raise CommandParseError("Could not get volume.") from err
         return VolumeOutput(audio_volume=audio_volume)
 
@@ -441,7 +483,7 @@ class SetVolume(Command[None]):
         """Return the full command string."""
         try:
             volume = int(self.volume)
-        except ValueError as err:
+        except (OverflowError, TypeError, ValueError) as err:
             raise CommandParameterError(
                 f"Invalid volume parameter: {self.volume}",
             ) from err
