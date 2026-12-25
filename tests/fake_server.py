@@ -15,10 +15,17 @@ WILL_ECHO = b"\xff\xfb\x01"
 WONT_ECHO = b"\xff\xfc\x01"
 
 # The responses of a VLC player that is stopped and has an empty playlist.
+# A command line with an argument has no output, for example "add <item>".
 DEFAULT_RESPONSES = {
-    "add": b"",
+    "add": (
+        b"Error in `add' lua/intf/cli.lua:185: bad argument #1 to 'gmatch' "
+        b"(string expected, got nil)\r\n"
+    ),
     "clear": b"",
-    "enqueue": b"",
+    "enqueue": (
+        b"Error in `enqueue' lua/intf/cli.lua:185: bad argument #1 to 'gmatch' "
+        b"(string expected, got nil)\r\n"
+    ),
     "get_length": b"\r\n",
     "get_time": b"\r\n",
     "info": b"",
@@ -145,6 +152,8 @@ class FakeVLCServer:
 
     def _get_output(self, command: str, name: str) -> bytes:
         """Return the output for a command line."""
+        if not command:
+            return b"\r\n"
         if command in self.responses:
             return self.responses[command]
         if name in self.responses:

@@ -66,6 +66,8 @@ Ready to contribute? Here's how to set yourself up for local development.
    $ uv run pytest
    ```
 
+   Some tests compare the fake VLC server of the tests with a real VLC. They need `cvlc` (on Debian and Ubuntu: `sudo apt-get install vlc-bin vlc-plugin-base`), and are skipped when it is not installed. CI sets `AIOVLC_REQUIRE_VLC=1`, which makes these tests fail instead of skip.
+
 6. Linting is done through [prek](https://prek.j178.dev/). Provided you have the tool installed globally, you can run them all as one-off:
 
    ```shell
