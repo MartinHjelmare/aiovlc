@@ -16,6 +16,38 @@ from aiovlc.exceptions import (
 )
 
 
+async def test_add_command(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test the add command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.add("/media/song.mp3")
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"add /media/song.mp3\n")
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r", "\r\n"])
+async def test_add_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    line_break: str,
+) -> None:
+    """Test the add command refuses line breaks in the playlist item."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.add(f"/media/song.mp3{line_break}stop")
+
+    assert str(err.value) == "Parameter playlist_item must not contain line breaks"
+    assert mock_writer.write.call_count == 0
+    assert mock_reader.readuntil.call_count == 0
+
+
 async def test_clear_command(
     transport: AsyncMock,
     client_connected: Client,
@@ -29,6 +61,38 @@ async def test_clear_command(
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(b"clear\n")
     assert mock_reader.readuntil.call_count == 1
+
+
+async def test_enqueue_command(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test the enqueue command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.enqueue("/media/song.mp3")
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"enqueue /media/song.mp3\n")
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r", "\r\n"])
+async def test_enqueue_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    line_break: str,
+) -> None:
+    """Test the enqueue command refuses line breaks in the playlist item."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.enqueue(f"/media/song.mp3{line_break}stop")
+
+    assert str(err.value) == "Parameter playlist_item must not contain line breaks"
+    assert mock_writer.write.call_count == 0
+    assert mock_reader.readuntil.call_count == 0
 
 
 @pytest.mark.parametrize(
@@ -275,6 +339,26 @@ async def test_password_command_error(
     assert str(err.value) == error_message
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(f"{password}\n".encode())
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r", "\r\n"])
+async def test_password_command_line_break(
+    transport: AsyncMock,
+    line_break: str,
+) -> None:
+    """Test the password command refuses line breaks in the password."""
+    password = f"secret{line_break}stop"
+    client = Client(password)
+    await client.connect()
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(AuthError) as err:
+        await client.login()
+
+    assert str(err.value) == "The password must not contain line breaks."
+    assert "secret" not in str(err.value)
+    assert mock_writer.write.call_count == 0
+    assert mock_reader.readuntil.call_count == 0
 
 
 async def test_pause_command(
