@@ -38,6 +38,7 @@ from .model.command import (
 
 IAC = bytes([255])  # "Interpret As Command"
 TERMINATOR = "\n"
+PROMPT = "> "
 
 
 class Client:
@@ -130,6 +131,25 @@ class Client:
             await asyncio.wait_for(self._writer.drain(), timeout=self.timeout)
         except OSError as err:
             raise ConnectError(f"Failed to write: {err}") from err
+
+    async def _send_command(self, command: str, *, log_command: bool = True) -> str:
+        """Send one command and return the full response, with the prompt.
+
+        VLC prints file names, URLs and metadata as they are, so the output can
+        contain the prompt. The response is complete when it is the prompt
+        alone, or when it ends with a line break and the prompt. This assumes
+        that no output line starts with the prompt. A value line that starts
+        with the prompt would end the response early, and the next commands
+        would then get the wrong responses.
+        """
+        async with self.command_lock:
+            if log_command:
+                LOGGER.debug("Sending command: %s", command.strip())
+            await self.write(command)
+            response = await self.read(PROMPT)
+            while response != PROMPT and not response.endswith("\r\n" + PROMPT):
+                response += await self.read(PROMPT)
+        return response
 
     async def login(self) -> PasswordOutput:
         """Login."""
