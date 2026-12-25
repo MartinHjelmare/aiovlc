@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.8.3 (2026-12-25)
+
+### Bug Fixes
+
+- Raise parse error for unexpected command output
+  ([#399](https://github.com/MartinHjelmare/aiovlc/pull/399),
+  [`4c03d94`](https://github.com/MartinHjelmare/aiovlc/commit/4c03d9467338c8477d48c6c8be0c9d9fdb357189))
+
+
 ## v0.8.2 (2026-12-25)
 
 ### Bug Fixes
