@@ -400,7 +400,7 @@ class SetVolume(Command[None]):
 
     prefix = "volume"
     volume: int
-    VALID_VOLUME = range(500)
+    VALID_VOLUME = range(501)
 
     def build_command(self) -> str:
         """Return the full command string."""

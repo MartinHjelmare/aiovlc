@@ -496,18 +496,20 @@ async def test_loop_command_error(
     assert mock_writer.write.call_count == 0
 
 
+@pytest.mark.parametrize("volume", [0, 300, 500])
 async def test_set_volume_command(
     transport: AsyncMock,
     client_connected: Client,
+    volume: int,
 ) -> None:
     """Test the set volume command."""
     mock_reader, mock_writer = transport.return_value
     mock_reader.readuntil.return_value = b"> "
 
-    await client_connected.set_volume(300)
+    await client_connected.set_volume(volume)
 
     assert mock_writer.write.call_count == 1
-    assert mock_writer.write.call_args == call(b"volume 300\n")
+    assert mock_writer.write.call_args == call(f"volume {volume}\n".encode())
     assert mock_reader.readuntil.call_count == 1
 
 
@@ -515,11 +517,8 @@ async def test_set_volume_command(
     ("volume", "error", "error_message"),
     [
         ("bad_volume", CommandParameterError, "Invalid volume parameter: bad_volume"),
-        (
-            9000,
-            CommandParameterError,
-            f"Parameter volume not in {range(500)}",
-        ),
+        (-1, CommandParameterError, f"Parameter volume not in {range(501)}"),
+        (501, CommandParameterError, f"Parameter volume not in {range(501)}"),
     ],
 )
 async def test_set_volume_command_error(
