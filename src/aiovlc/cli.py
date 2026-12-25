@@ -2,18 +2,34 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+import logging
 from typing import Annotated
 
 from rich import print as rich_print
 import typer
 
 from .client import Client
+from .const import LOGGER
 from .exceptions import AIOVLCError
 from .model.command import Info, Status
 
-app = typer.Typer()
+app = typer.Typer(no_args_is_help=True)
 
 ClientFactory = Callable[[], Awaitable[Client]]
+
+
+@app.callback()
+def main(
+    *,
+    debug: Annotated[
+        bool,
+        typer.Option("--debug", help="Show debug log messages."),
+    ] = False,
+) -> None:
+    """Control VLC over a telnet connection."""
+    if debug:
+        logging.basicConfig()
+        LOGGER.setLevel(logging.DEBUG)
 
 
 @app.command()
