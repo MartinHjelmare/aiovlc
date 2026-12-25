@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.8.2 (2026-12-25)
+
+### Bug Fixes
+
+- Refuse line breaks in command parameters
+  ([#398](https://github.com/MartinHjelmare/aiovlc/pull/398),
+  [`aea2575`](https://github.com/MartinHjelmare/aiovlc/commit/aea25756708f18e824dfe851656ea8bfb62631d6))
+
+
 ## v0.8.1 (2026-12-25)
 
 ### Bug Fixes
