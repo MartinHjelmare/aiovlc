@@ -1,0 +1,153 @@
+"""Provide a fake VLC telnet server.
+
+The byte sequences are the ones that VLC 3.0.20 sends.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Self
+
+GREETING = b"VLC media player 3.0.20 Vetinari\n"
+PASSWORD_PROMPT = b"Password: "
+PROMPT = b"> "
+WILL_ECHO = b"\xff\xfb\x01"
+WONT_ECHO = b"\xff\xfc\x01"
+
+# The responses of a VLC player that is stopped and has an empty playlist.
+DEFAULT_RESPONSES = {
+    "add": b"",
+    "clear": b"",
+    "enqueue": b"",
+    "get_length": b"\r\n",
+    "get_time": b"\r\n",
+    "info": b"",
+    "loop": b"",
+    "next": b"",
+    "pause": b"",
+    "play": b"",
+    "prev": b"",
+    "random": b"",
+    "repeat": b"",
+    "seek": b"",
+    "status": b"( audio volume: 0 )\r\n( state stopped )\r\n",
+    "stop": b"",
+    "volume": b"0\r\n",
+}
+
+
+class FakeVLCServer:
+    """Represent a fake VLC telnet server.
+
+    Change the attributes in a test to control the server:
+
+    - responses: The output for each command line, without the prompt. A command
+      line with an argument has no output if it is not in the responses.
+    - delays: The seconds to wait before the response, for each command name.
+    - close_on: The command names that make the server close the connection.
+
+    The received command lines are in commands. Passwords are not included.
+    """
+
+    def __init__(self, password: str) -> None:
+        """Set up the server."""
+        self.password = password
+        self.responses = dict(DEFAULT_RESPONSES)
+        self.delays: dict[str, float] = {}
+        self.close_on: set[str] = set()
+        self.commands: list[str] = []
+        self._server: asyncio.Server | None = None
+
+    async def __aenter__(self) -> Self:
+        """Start the server with context manager."""
+        await self.start()
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        """Stop the server with context manager."""
+        await self.stop()
+
+    async def start(self) -> None:
+        """Start the server on a free port."""
+        self._server = await asyncio.start_server(
+            self._handle_client,
+            host="127.0.0.1",
+            port=0,
+        )
+
+    async def stop(self) -> None:
+        """Stop the server and close the connections."""
+        assert self._server is not None
+        self._server.close()
+        self._server.close_clients()
+        await self._server.wait_closed()
+
+    @property
+    def port(self) -> int:
+        """Return the port of the server."""
+        assert self._server is not None
+        return self._server.sockets[0].getsockname()[1]
+
+    async def _handle_client(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        """Handle a client connection."""
+        try:
+            if await self._login(reader, writer):
+                await self._handle_commands(reader, writer)
+        except ConnectionError:
+            pass
+        finally:
+            writer.close()
+
+    async def _login(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> bool:
+        """Ask for the password until it is correct.
+
+        Return False if the client closes the connection.
+        """
+        writer.write(GREETING + PASSWORD_PROMPT + WILL_ECHO)
+        await writer.drain()
+
+        while line := await reader.readline():
+            if line.decode().rstrip("\n") == self.password:
+                writer.write(WONT_ECHO + b"\r\nWelcome, Master\r\n" + PROMPT)
+                await writer.drain()
+                return True
+            writer.write(b"\r\nWrong password\r\n" + PASSWORD_PROMPT)
+            await writer.drain()
+
+        return False
+
+    async def _handle_commands(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        """Respond to commands until the connection is closed."""
+        while line := await reader.readline():
+            command = line.decode().rstrip("\n")
+            self.commands.append(command)
+            name = command.split(" ", maxsplit=1)[0]
+
+            if name in self.close_on:
+                return
+            if delay := self.delays.get(name):
+                await asyncio.sleep(delay)
+
+            writer.write(self._get_output(command, name) + PROMPT)
+            await writer.drain()
+
+    def _get_output(self, command: str, name: str) -> bytes:
+        """Return the output for a command line."""
+        if command in self.responses:
+            return self.responses[command]
+        if name in self.responses:
+            # A command with an argument has no output, for example "volume 300".
+            return b""
+        return f"Unknown command `{name}'. Type `help' for help.\r\n".encode()
