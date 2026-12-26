@@ -38,6 +38,9 @@ DEFAULT_RESPONSES = {
     "random": b"",
     "repeat": b"",
     "seek": b"",
+    "sort": (
+        b"Valid sort keys are: id, title, artist, genre, random, duration, album.\r\n"
+    ),
     "status": b"( audio volume: 0 )\r\n( state stopped )\r\n",
     "stop": b"",
     "volume": b"0\r\n",
