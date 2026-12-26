@@ -2,6 +2,18 @@
 
 <!-- version list -->
 
+## v0.17.4 (2026-12-26)
+
+### Bug Fixes
+
+- Get the stream in step again after output of a command without output
+  ([#437](https://github.com/MartinHjelmare/aiovlc/pull/437),
+  [`e677379`](https://github.com/MartinHjelmare/aiovlc/commit/e677379eb7bce96963c929ff8512b2b6a19d6fef))
+
+- Keep a login on one connection ([#436](https://github.com/MartinHjelmare/aiovlc/pull/436),
+  [`17386e0`](https://github.com/MartinHjelmare/aiovlc/commit/17386e06c4a6293d595df0bef6bd84813c282fa7))
+
+
 ## v0.17.3 (2026-12-26)
 
 ### Bug Fixes
