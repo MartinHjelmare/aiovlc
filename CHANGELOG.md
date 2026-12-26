@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.9.3 (2026-12-26)
+
+### Bug Fixes
+
+- Close connection after failed command ([#407](https://github.com/MartinHjelmare/aiovlc/pull/407),
+  [`fd9241d`](https://github.com/MartinHjelmare/aiovlc/commit/fd9241d76419f370ba9578c73507e04ea05b6478))
+
+
 ## v0.9.2 (2026-12-26)
 
 ### Bug Fixes
