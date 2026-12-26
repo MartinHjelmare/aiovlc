@@ -211,10 +211,21 @@ class Client:
 
         Close the connection if the command fails before the response is read,
         because the rest of the response would stay in the stream.
+
+        The command is for the connection that the client has when the command
+        is called. If connect() makes a new connection while the command waits
+        for its turn, the command is not sent, because the new connection is not
+        logged in yet. VLC would read the command as a password.
         """
+        if (writer := self._writer) is None:
+            raise ConnectError("Client is not connected")
         async with self.command_lock:
-            if (writer := self._writer) is None:
+            if self._writer is None:
                 raise ConnectError("Client is not connected")
+            if self._writer is not writer:
+                raise ConnectError(
+                    "Client connection was replaced while the command waited",
+                )
             if log_command:
                 LOGGER.debug("Sending command: %s", command.strip())
             try:
