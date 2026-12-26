@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v0.17.3 (2026-12-26)
+
+### Bug Fixes
+
+- Get the stream in step again after output that can not be parsed
+  ([#430](https://github.com/MartinHjelmare/aiovlc/pull/430),
+  [`0b34fda`](https://github.com/MartinHjelmare/aiovlc/commit/0b34fdaf5fd067d4e8b5e176d145d16127cbfdc7))
+
+- Parse status with a line break in the input location
+  ([#435](https://github.com/MartinHjelmare/aiovlc/pull/435),
+  [`514e9fb`](https://github.com/MartinHjelmare/aiovlc/commit/514e9fb34bc91585cf1905f4fe667df69d0f0dbc))
+
+
 ## v0.17.2 (2026-12-26)
 
 ### Bug Fixes
