@@ -16,7 +16,7 @@ wheels = [
 
 [[package]]
 name = "aiovlc"
-version = "0.9.5"
+version = "0.10.0"
 source = { editable = "." }
 
 [package.optional-dependencies]

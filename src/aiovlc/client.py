@@ -20,8 +20,12 @@ from .model.command import (
     GetLengthOutput,
     GetTime,
     GetTimeOutput,
+    GetTitle,
+    GetTitleOutput,
     Info,
     InfoOutput,
+    IsPlaying,
+    IsPlayingOutput,
     Loop,
     Next,
     Password,
@@ -37,6 +41,8 @@ from .model.command import (
     SetVolume,
     Sort,
     SortKey,
+    Stats,
+    StatsOutput,
     Status,
     StatusOutput,
     Stop,
@@ -287,9 +293,20 @@ class Client:
         """Send the get_time command."""
         return await GetTime().send(self)
 
+    async def get_title(self) -> GetTitleOutput:
+        """Send the get_title command."""
+        return await GetTitle().send(self)
+
     async def info(self) -> InfoOutput:
         """Send the info command."""
         return await Info().send(self)
+
+    async def is_playing(self) -> IsPlayingOutput:
+        """Send the is_playing command.
+
+        VLC says that the stream is playing also when it is paused.
+        """
+        return await IsPlaying().send(self)
 
     async def next(self) -> None:
         """Send the next command."""
@@ -354,6 +371,10 @@ class Client:
     async def sort(self, key: SortKey) -> None:
         """Send the sort command to sort the playlist by the key."""
         await Sort(key).send(self)
+
+    async def stats(self) -> StatsOutput | None:
+        """Send the stats command. Return None when nothing plays."""
+        return await Stats().send(self)
 
     async def status(self) -> StatusOutput:
         """Send the status command."""

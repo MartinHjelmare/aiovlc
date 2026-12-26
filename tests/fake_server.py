@@ -30,7 +30,9 @@ DEFAULT_RESPONSES = {
     ),
     "get_length": b"\r\n",
     "get_time": b"\r\n",
+    "get_title": b"\r\n",
     "info": b"",
+    "is_playing": b"0\r\n",
     "loop": b"",
     "next": b"",
     "pause": b"",
@@ -42,6 +44,7 @@ DEFAULT_RESPONSES = {
     "sort": (
         b"Valid sort keys are: id, title, artist, genre, random, duration, album.\r\n"
     ),
+    "stats": b"",
     "status": b"( audio volume: 0 )\r\n( state stopped )\r\n",
     "stop": b"",
     "volume": b"0\r\n",

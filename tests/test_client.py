@@ -315,14 +315,20 @@ async def test_commands_stopped(
     assert status.input_loc is None
     assert (await client.get_length()).length == 0
     assert (await client.get_time()).time == 0
+    assert (await client.get_title()).title == ""
     assert (await client.info()).data == {}
+    assert (await client.is_playing()).is_playing is False
+    assert await client.stats() is None
     assert (await client.volume()).audio_volume == 0
 
     assert fake_server.commands == [
         "status",
         "get_length",
         "get_time",
+        "get_title",
         "info",
+        "is_playing",
+        "stats",
         "volume",
     ]
 
@@ -496,9 +502,14 @@ async def test_real_vlc_playing(real_vlc: RealVLC, media_file: str) -> None:
                 section.get("filename") == Path(media_file).name
                 for section in info.data.values()
             )
+            assert (await client.is_playing()).is_playing is True
+            assert (await client.get_title()).title == Path(media_file).name
+            assert await client.stats() is not None
 
             await client.pause()
             await _wait_for_state(client, "paused")
+            # VLC says that a paused stream is playing.
+            assert (await client.is_playing()).is_playing is True
         finally:
             await client.clear()
             await client.stop()
