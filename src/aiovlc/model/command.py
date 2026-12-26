@@ -75,9 +75,7 @@ class Command[T](ABC):
 
         if command_output:
             first_line = command_output[0]
-            if first_line.startswith("Unknown command `"):
-                raise CommandError("Unknown Command")
-            if first_line.startswith("Error in"):
+            if first_line.startswith(("Unknown command `", "Error in")):
                 raise CommandError(first_line)
 
         return self.parse_output(command_output)
