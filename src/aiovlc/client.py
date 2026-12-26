@@ -29,6 +29,7 @@ from .model.command import (
     GetTimeOutput,
     GetTitle,
     GetTitleOutput,
+    Hotkey,
     Info,
     InfoOutput,
     IsPlaying,
@@ -348,6 +349,18 @@ class Client:
     async def get_title(self) -> GetTitleOutput:
         """Send the get_title command."""
         return await GetTitle().send(self)
+
+    async def hotkey(self, name: str) -> None:
+        """Send the hotkey command to run a VLC action.
+
+        The name is a VLC action name, with or without the prefix "key-",
+        for example "vol-up" or "key-vol-up". The action runs as if the user
+        pressed its key. It gives the VLC actions that have no command,
+        for example "vol-mute" or "audiodelay-up". An action such as "quit"
+        stops VLC, and VLC closes the connection. VLC can close it before or
+        after the response, so the call can return or raise ConnectReadError.
+        """
+        await Hotkey(name).send(self)
 
     async def info(self) -> InfoOutput:
         """Send the info command."""

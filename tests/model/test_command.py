@@ -492,6 +492,122 @@ async def test_get_title_command_error(
     assert mock_reader.readuntil.call_count == 1
 
 
+class FormatInjectingName(str):
+    """Represent a hotkey name that adds a second command when formatted."""
+
+    __slots__ = ()
+
+    def __format__(self, format_spec: str) -> str:
+        """Return the name with a second command."""
+        return f"{self}\nquit"
+
+
+class NestedInjectingName(str):
+    """Represent a hotkey name whose text is a name that injects when formatted."""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        """Return a name that adds a second command when formatted."""
+        return FormatInjectingName("vol-up")
+
+
+class StrInjectingName(str):
+    """Represent a hotkey name that adds a second command as text."""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        """Return the name with a second command."""
+        return "vol-up\nquit"
+
+
+@pytest.mark.parametrize(
+    ("name", "command"),
+    [
+        ("vol-up", b"hotkey vol-up\n"),
+        (FormatInjectingName("vol-up"), b"hotkey vol-up\n"),
+        (NestedInjectingName("vol-up"), b"hotkey vol-up\n"),
+        (StrInjectingName("vol-up"), b"hotkey vol-up\n"),
+        ("key-vol-down", b"hotkey key-vol-down\n"),
+    ],
+)
+async def test_hotkey_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Any,
+    command: bytes,
+) -> None:
+    """Test the hotkey command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    assert await client_connected.hotkey(name) is None
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(command)
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        b"Unknown hotkey 'foo'\r\n> ",
+        b"Please specify a hotkey (ie key-quit or quit)\r\n> ",
+    ],
+)
+async def test_hotkey_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    read: bytes,
+) -> None:
+    """Test the hotkey command errors from VLC."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    with pytest.raises(CommandError) as err:
+        await client_connected.hotkey("foo")
+
+    assert str(err.value) == read.decode().removesuffix("\r\n> ")
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"hotkey foo\n")
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "error_message"),
+    [
+        ("", "Invalid name parameter: ''"),
+        ("vol-up quit", "Invalid name parameter: 'vol-up quit'"),
+        ("vol-up\tquit", "Invalid name parameter: 'vol-up\\tquit'"),
+        ("vol-up\nquit", "Invalid name parameter: 'vol-up\\nquit'"),
+        ("vol-up\r", "Invalid name parameter: 'vol-up\\r'"),
+        (" vol-up", "Invalid name parameter: ' vol-up'"),
+        ("vol-up\u00a0", "Invalid name parameter: 'vol-up\\xa0'"),
+        (None, "Invalid name parameter: None"),
+        (1, "Invalid name parameter: 1"),
+        ("vol-up\x00quit", "Invalid name parameter: 'vol-up\\x00quit'"),
+        ("vol-\u00fcp", "Invalid name parameter: 'vol-\u00fcp'"),
+        ("\ud800", "Invalid name parameter: '\\ud800'"),
+    ],
+)
+async def test_hotkey_command_parameter_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Any,
+    error_message: str,
+) -> None:
+    """Test the hotkey command parameter errors."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.hotkey(name)
+
+    assert str(err.value) == error_message
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.write.call_count == 0
+
+
 async def test_info_command(
     transport: AsyncMock,
     client_connected: Client,
