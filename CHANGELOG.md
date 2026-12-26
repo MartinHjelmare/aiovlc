@@ -2,6 +2,21 @@
 
 <!-- version list -->
 
+## v0.17.0 (2026-12-26)
+
+### Bug Fixes
+
+- Raise connection error when VLC shuts down during login
+  ([#431](https://github.com/MartinHjelmare/aiovlc/pull/431),
+  [`5cfb707`](https://github.com/MartinHjelmare/aiovlc/commit/5cfb707f78159227ab5a3485bdb49a1f7547b82a))
+
+### Breaking Changes
+
+- Client.login() raises ConnectError("VLC is shutting down") when VLC replies "Shutting down." to
+  the password, instead of CommandError("Unexpected password response: Shutting down."). The
+  connection is closed as before.
+
+
 ## v0.16.0 (2026-12-26)
 
 ### Features
