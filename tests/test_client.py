@@ -11,7 +11,7 @@ from urllib.parse import unquote
 import pytest
 
 from aiovlc.client import Client
-from aiovlc.exceptions import AuthError, ConnectError, ConnectReadError
+from aiovlc.exceptions import AuthError, CommandError, ConnectError, ConnectReadError
 from aiovlc.model.command import NoOutputCommand, StatusOutput
 
 from .conftest import MEDIA_FILE_SECONDS
