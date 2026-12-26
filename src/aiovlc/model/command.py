@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 DEFAULT_COMMAND_READ_TERMINATOR = "> "
 LINE_BREAKS = ("\r", "\n")
+# The characters of an output line that an error message shows at most.
+OUTPUT_LINE_LOG_LIMIT = 100
 # VLC sends this reply to all connections when it shuts down.
 SHUTDOWN_REPLY = "Shutting down."
 SortKey = Literal["id", "title", "artist", "genre", "random", "duration", "album"]
@@ -230,8 +232,33 @@ class CommandOutput:
 class NoOutputCommand(Command[None]):
     """Represent a VLC command without output."""
 
+    async def send(self, client: Client) -> None:
+        """Send the command.
+
+        Output means that the client was out of step with VLC: the parser raises
+        CommandParseError, and the client gets the stream in step again. VLC got
+        the command, so the error is not raised, and a caller does not send the
+        command again, for example a pause that toggles. The sync drops the
+        reply of VLC to the command, so an error line of VLC for it, for example
+        when nothing plays, is not raised then.
+        """
+        try:
+            await self._send_command(client)
+        except CommandParseError as err:
+            LOGGER.debug("Command %s was sent when out of step: %s", self.prefix, err)
+
     def parse_output(self, output: list[str]) -> None:
-        """Parse command output."""
+        """Parse command output.
+
+        VLC prints nothing for these commands, except an error line, which is
+        raised before the parser. Output is then the rest of another response,
+        which ended early, so the client is out of step with VLC.
+        """
+        if output:
+            raise CommandParseError(
+                f"Unexpected output of command {self.prefix}: "
+                f"{output[0][:OUTPUT_LINE_LOG_LIMIT]!r}",
+            )
 
 
 @dataclass
@@ -570,6 +597,7 @@ class Hotkey(NoOutputCommand):
         """
         if output and output[0].startswith(self.ERROR_PREFIXES):
             raise CommandError(output[0])
+        super().parse_output(output)
 
 
 @dataclass

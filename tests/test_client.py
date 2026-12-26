@@ -35,10 +35,14 @@ from .fake_server import FakeVLCServer
 from .real_vlc import RealVLC, run_real_vlc
 
 
-class Title(NoOutputCommand):
-    """Represent the title command, with the output ignored."""
+class Title(Command[list[str]]):
+    """Represent the title command, with the output lines."""
 
     prefix = "title"
+
+    def parse_output(self, output: list[str]) -> list[str]:
+        """Return the output lines."""
+        return output
 
 
 class VolumeUpText(NoOutputCommand):
@@ -1611,6 +1615,41 @@ async def test_sync_connection_replaced(
     assert not new_writer.close.called
 
 
+async def test_split_response_before_no_output_command(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test a cut response that parses, followed by a command without output.
+
+    The info response ends early after a prompt in a value, and the cut
+    response can be parsed. The command without output reads the rest of the
+    info response, which is a parse error. The sync then gets the stream in
+    step again, so that the next command gets its own response. VLC ran the
+    command without output, so it raises no error.
+    """
+    client = stream_client_logged_in
+    info = b"+----[ Meta data ]\r\n|\r\n| filename: a\r\n> b.wav\r\n|\r\n"
+    end = b"+----[ end of stream info ]\r\n"
+    fake_server.responses["info"] = info + end
+    fake_server.splits["info"] = (info.index(b"> ") + 2,)
+    # The response of pause comes after the rest of the info response.
+    fake_server.delays["pause"] = 0.1
+
+    assert (await client.info()).data == {"data": {"filename": "a"}}
+    assert await client.pause() is None
+
+    assert client.connected
+    assert (await client.volume()).audio_volume == 0
+    assert (await client.get_time()).time == 0
+    assert _sync_as_name(fake_server.commands) == [
+        "info",
+        "pause",
+        "sync",
+        "volume",
+        "get_time",
+    ]
+
+
 @pytest.mark.parametrize(
     "splits",
     [pytest.param((), id="one_part"), pytest.param((1000, 30000), id="parts")],
@@ -1778,7 +1817,7 @@ async def test_ff_byte_at_line_end(
 
     assert (await client.info()).data == {"data": {"title": "x\ufffd\ufffd"}}
     # The response ends with the value, so the prompt framing needs the line break.
-    await command.send(client)
+    assert await command.send(client) == ["x\ufffd\ufffd"]
     assert (await client.status()).state == "stopped"
     assert fake_server.commands == ["info", "title", "status"]
 

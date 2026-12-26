@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from decimal import Decimal
 from fractions import Fraction
+import logging
+import re
 from typing import Any, Literal
 from unittest.mock import AsyncMock, call
 
@@ -2860,3 +2862,113 @@ async def test_closing_command_read_error(
 
     assert mock_writer.close.call_count == 1
     assert not client_connected.connected
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("add", ("file:///a.wav",)),
+        ("chapter_next", ()),
+        ("chapter_prev", ()),
+        ("change_volume", (10,)),
+        ("clear", ()),
+        ("enqueue", ("file:///a.wav",)),
+        ("faster", ()),
+        ("fastforward", ()),
+        ("frame", ()),
+        ("fullscreen", ("on",)),
+        ("hotkey", ("vol-up",)),
+        ("loop", ("on",)),
+        ("next", ()),
+        ("normal", ()),
+        ("pause", ()),
+        ("play", ()),
+        ("prev", ()),
+        ("random", ("on",)),
+        ("repeat", ("on",)),
+        ("rewind", ()),
+        ("seek", (10,)),
+        ("seek_percent", (10,)),
+        ("seek_relative", (-5,)),
+        ("set_achan", (1,)),
+        ("set_atrack", (1,)),
+        ("set_chapter", (1,)),
+        ("set_rate", (1.5,)),
+        ("set_strack", (-1,)),
+        ("set_title", (1,)),
+        ("set_vcrop", ("4:3",)),
+        ("set_vdeinterlace", (1,)),
+        ("set_vdeinterlace_mode", ("yadif",)),
+        ("set_volume", (100,)),
+        ("set_vratio", ("16:9",)),
+        ("set_vtrack", (1,)),
+        ("set_vzoom", (0.5,)),
+        ("slower", ()),
+        ("snapshot", ()),
+        ("sort", ("id",)),
+        ("stop", ()),
+        ("title_next", ()),
+        ("title_prev", ()),
+    ],
+)
+async def test_no_output_command_with_output(
+    transport: AsyncMock,
+    client_connected: Client,
+    mock_sync: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+    method: str,
+    args: tuple[Any, ...],
+) -> None:
+    """Test that output of a command without output syncs the stream.
+
+    VLC prints nothing for these commands. The output is the rest of another
+    response that ended early, so the client syncs the stream. VLC ran the
+    command, so no error is raised.
+    """
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"( audio volume: 0 )\r\n> "
+
+    with caplog.at_level(logging.DEBUG, logger="aiovlc"):
+        assert await getattr(client_connected, method)(*args) is None
+
+    assert mock_writer.write.call_count == 1
+    assert mock_sync.call_count == 1
+    assert client_connected.connected
+    assert re.search(
+        r"Command \w+ was sent when out of step: "
+        r"Unexpected output of command \w+: '\( audio volume: 0 \)'$",
+        caplog.text,
+        re.MULTILINE,
+    )
+
+
+async def test_no_output_command_long_output(
+    transport: AsyncMock,
+    client_connected: Client,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test that the message shows only the start of a long output line."""
+    mock_reader, _ = transport.return_value
+    mock_reader.readuntil.return_value = b"\x1b" + b"a" * 200 + b"\r\n> "
+
+    with caplog.at_level(logging.DEBUG, logger="aiovlc"):
+        await client_connected.pause()
+
+    assert f"Unexpected output of command pause: '\\x1b{'a' * 99}'\n" in caplog.text
+
+
+async def test_hotkey_command_error_no_sync(
+    transport: AsyncMock,
+    client_connected: Client,
+    mock_sync: AsyncMock,
+) -> None:
+    """Test that a hotkey error text of VLC is a full response, with no sync."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"Unknown hotkey 'foo'\r\n> "
+
+    with pytest.raises(CommandError, match=r"^Unknown hotkey 'foo'$"):
+        await client_connected.hotkey("foo")
+
+    assert mock_sync.call_count == 0
+    assert client_connected.connected
+    assert mock_writer.close.call_count == 0
