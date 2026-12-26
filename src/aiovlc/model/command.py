@@ -185,7 +185,7 @@ class GetTime(Command[GetTimeOutput]):
 class InfoOutput(CommandOutput):
     """Represent the info command output."""
 
-    data: dict[str | int, dict[str, str | int | float]] = field(default_factory=dict)
+    data: dict[str | int, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -196,7 +196,7 @@ class Info(Command[InfoOutput]):
 
     def parse_output(self, output: list[str]) -> InfoOutput:
         """Parse command output."""
-        data: dict[str | int, dict[str, str | int | float]] = {}
+        data: dict[str | int, dict[str, str]] = {}
         section: int | str = "unknown"
         # The key and the raw value of the last value line,
         # so that a value with a line break can be joined.
@@ -222,13 +222,13 @@ class Info(Command[InfoOutput]):
                     continue
                 key = key.strip()
                 last_value = (key, raw_value)
-                data.setdefault(section, {})[key] = _parse_info_value(raw_value)
+                data.setdefault(section, {})[key] = raw_value.strip()
             elif last_value is not None:
                 # The line is a continuation of a value with a line break.
                 key, raw_value = last_value
                 raw_value = f"{raw_value}\n{line}"
                 last_value = (key, raw_value)
-                data[section][key] = _parse_info_value(raw_value)
+                data[section][key] = raw_value.strip()
             elif line:
                 LOGGER.debug("Skipping unexpected line in info output: %s", line)
                 if unexpected_line is None:
@@ -253,17 +253,6 @@ def _parse_info_section(line: str) -> int | str:
     with contextlib.suppress(ValueError):
         section = int(section)
     return section
-
-
-def _parse_info_value(value: str) -> int | float | str:
-    """Parse an info value."""
-    try:
-        return int(value)
-    except ValueError:
-        try:
-            return float(value)
-        except ValueError:
-            return value.strip()
 
 
 @dataclass
