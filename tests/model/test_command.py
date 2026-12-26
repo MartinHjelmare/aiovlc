@@ -14,6 +14,7 @@ from aiovlc.exceptions import (
     CommandError,
     CommandParameterError,
     CommandParseError,
+    ConnectError,
     ConnectReadError,
 )
 from aiovlc.model.command import NoOutputCommand, Password, StatsOutput
@@ -1945,3 +1946,128 @@ async def test_unknown_command(stream_client_logged_in: Client) -> None:
         await command.send(stream_client_logged_in)
 
     assert (await stream_client_logged_in.status()).state == "stopped"
+
+
+@pytest.mark.parametrize(
+    ("name", "reply"),
+    [("logout", b"Bye-bye!\r\n"), ("shutdown", b"Shutting down.\r\n")],
+)
+async def test_closing_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["logout", "shutdown"],
+    reply: bytes,
+) -> None:
+    """Test the commands after which VLC closes the connection."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.read.side_effect = [reply, b""]
+
+    await getattr(client_connected, name)()
+
+    assert mock_writer.write.call_args_list == [call(f"{name}\n".encode())]
+    assert mock_reader.read.call_count == 2
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.close.call_count == 1
+    assert not client_connected.connected
+
+
+CLOSING_REPLIES = {"logout": "Bye-bye!", "shutdown": "Shutting down."}
+
+
+@pytest.mark.parametrize("name", ["logout", "shutdown"])
+@pytest.mark.parametrize(
+    ("reads", "message"),
+    [
+        (
+            [b"Unknown command `{name}'. Type `help' for help.\r\n> "],
+            "Unknown command `{name}'. Type `help' for help.",
+        ),
+        (
+            [b"Error in `{name}' failed\r\n", b""],
+            "Error in `{name}' failed",
+        ),
+        ([b"> "], "Unexpected {name} response: ['> ']"),
+        ([b"\r\n> "], "Unexpected {name} response: ['', '> ']"),
+        ([b"{reply}\r\n> "], "Unexpected {name} response: ['{reply}', '> ']"),
+        ([b"Bye", b"\r\nnow\r\n", b""], "Unexpected {name} response: ['Bye', 'now']"),
+        ([b"x" * 1024], f"Unexpected {{name}} response: ['{'x' * 1024}']"),
+    ],
+)
+async def test_closing_command_unexpected_reply(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["logout", "shutdown"],
+    reads: list[bytes],
+    message: str,
+) -> None:
+    """Test that an unexpected reply raises an error and closes the connection.
+
+    The read stops at a prompt and after the read limit.
+    """
+    mock_reader, mock_writer = transport.return_value
+    reply = CLOSING_REPLIES[name]
+    mock_reader.read.side_effect = [
+        read.replace(b"{name}", name.encode()).replace(b"{reply}", reply.encode())
+        for read in reads
+    ]
+
+    with pytest.raises(CommandError) as err:
+        await getattr(client_connected, name)()
+
+    assert str(err.value) == message.format(name=name, reply=reply)
+    assert mock_reader.read.call_count == len(reads)
+    assert mock_writer.close.call_count == 1
+    assert not client_connected.connected
+
+
+@pytest.mark.parametrize("name", ["logout", "shutdown"])
+async def test_closing_command_no_reply(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["logout", "shutdown"],
+) -> None:
+    """Test that a connection that ends with no reply raises a connect error."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.read.side_effect = [b""]
+
+    with pytest.raises(ConnectError, match=r"^Connection closed with no reply$"):
+        await getattr(client_connected, name)()
+
+    assert mock_writer.close.call_count == 1
+    assert not client_connected.connected
+
+
+@pytest.mark.parametrize("name", ["logout", "shutdown"])
+async def test_closing_command_write_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["logout", "shutdown"],
+) -> None:
+    """Test that a failed write raises an error and closes the connection."""
+    mock_reader, mock_writer = transport.return_value
+    mock_writer.drain.side_effect = ConnectionResetError("reset")
+
+    with pytest.raises(ConnectError, match=r"^Failed to write: reset$"):
+        await getattr(client_connected, name)()
+
+    assert mock_reader.read.call_count == 0
+    # write() closes the connection, and then the closing command again.
+    assert mock_writer.close.call_count == 2
+    assert not client_connected.connected
+
+
+@pytest.mark.parametrize("name", ["logout", "shutdown"])
+async def test_closing_command_read_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["logout", "shutdown"],
+) -> None:
+    """Test that a failed read raises an error and closes the connection."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.read.side_effect = ConnectionResetError("reset")
+
+    with pytest.raises(ConnectError, match=r"^Failed to read: reset$"):
+        await getattr(client_connected, name)()
+
+    assert mock_writer.close.call_count == 1
+    assert not client_connected.connected

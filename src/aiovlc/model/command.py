@@ -165,6 +165,42 @@ class NoOutputCommand(Command[None]):
 
 
 @dataclass
+class ClosingCommand(Command[None]):
+    """Represent a command after which VLC closes the connection.
+
+    VLC sends the reply and then closes the connection, with no prompt.
+    """
+
+    reply: ClassVar[str]
+
+    async def send(self, client: Client) -> None:
+        """Send the command and close the connection."""
+        raw_output = await client._send_closing_command(  # noqa: SLF001
+            self.build_command(),
+        )
+        command_output = raw_output.split("\r\n")
+        # The reply of VLC ends with a line break. A prompt at the end, from a
+        # server that does not close the connection, stays in the output, so
+        # that the output is not the reply.
+        if command_output[-1] == "":
+            command_output.pop()
+        LOGGER.debug("Command output: %s", command_output)
+        self.parse_output(command_output)
+
+    def parse_output(self, output: list[str]) -> None:
+        """Raise CommandError if the output is not the reply.
+
+        Raise with the first line if it is an error or the unknown command
+        text, as for the other commands.
+        """
+        if output == [self.reply]:
+            return
+        if output and output[0].startswith(("Unknown command `", "Error in")):
+            raise CommandError(output[0])
+        raise CommandError(f"Unexpected {self.prefix} response: {output}")
+
+
+@dataclass
 class PlaylistItemCommand(NoOutputCommand):
     """Represent a command that adds a playlist item.
 
@@ -640,6 +676,14 @@ class Repeat(ModeCommand):
 
 
 @dataclass
+class Logout(ClosingCommand):
+    """Represent the logout command, after which VLC closes the connection."""
+
+    prefix = "logout"
+    reply = "Bye-bye!"
+
+
+@dataclass
 class Loop(ModeCommand):
     """Represent the loop command."""
 
@@ -766,6 +810,17 @@ def _format_decimal(value: float) -> str:
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return text
+
+
+@dataclass
+class Shutdown(ClosingCommand):
+    """Represent the shutdown command, which stops VLC.
+
+    VLC sends the reply to all connections and closes them.
+    """
+
+    prefix = "shutdown"
+    reply = "Shutting down."
 
 
 @dataclass

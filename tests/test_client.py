@@ -19,7 +19,7 @@ from aiovlc.model.command import Command, NoOutputCommand, StatusOutput
 
 from .conftest import MEDIA_FILE_SECONDS
 from .fake_server import FakeVLCServer
-from .real_vlc import RealVLC
+from .real_vlc import RealVLC, run_real_vlc
 
 
 class Title(NoOutputCommand):
@@ -512,6 +512,181 @@ async def test_reconnect(fake_server: FakeVLCServer, stream_client: Client) -> N
     assert fake_server.commands == ["status", "status"]
 
 
+async def test_logout(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that logout closes the connection and that connect works again."""
+    client = stream_client_logged_in
+
+    await client.logout()
+
+    assert not client.connected
+    await fake_server.wait_for(lambda: fake_server.open_connections == 0)
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await client.status()
+
+    await client.connect()
+    assert (await client.login()).response == "Welcome, Master"
+    assert (await client.status()).state == "stopped"
+    assert fake_server.commands == ["logout", "status"]
+
+
+async def test_shutdown(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that shutdown closes the connections of all clients."""
+    other_client = Client(
+        fake_server.password,
+        host="127.0.0.1",
+        port=fake_server.port,
+        timeout=1,
+    )
+    async with other_client:
+        await other_client.login()
+
+        await stream_client_logged_in.shutdown()
+
+        assert not stream_client_logged_in.connected
+        with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+            await stream_client_logged_in.status()
+        with pytest.raises(ConnectReadError) as err:
+            await other_client.status()
+        assert err.value.partial_bytes == b"Shutting down.\r\n"
+        assert not other_client.connected
+
+    with pytest.raises(ConnectError, match="Failed to connect"):
+        await stream_client_logged_in.connect()
+    assert fake_server.commands == ["shutdown"]
+
+
+@pytest.mark.parametrize("command", ["logout", "shutdown"])
+async def test_closing_command_closed_without_reply(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+    command: str,
+) -> None:
+    """Test a closing command when the server closes with no reply."""
+    fake_server.close_on.add(command)
+
+    with pytest.raises(ConnectError, match=r"^Connection closed with no reply$"):
+        await getattr(stream_client_logged_in, command)()
+
+    assert not stream_client_logged_in.connected
+
+
+async def test_closing_command_cancelled(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a cancelled logout closes the connection."""
+    client = stream_client_logged_in
+    fake_server.delays["logout"] = 0.5
+    logout_task = asyncio.create_task(client.logout())
+    await fake_server.wait_for(lambda: fake_server.commands == ["logout"])
+
+    logout_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await logout_task
+
+    assert not client.connected
+    await fake_server.wait_for(lambda: fake_server.open_connections == 0)
+    await client.connect()
+    assert (await client.login()).response == "Welcome, Master"
+
+
+@pytest.mark.parametrize("action", ["connect", "disconnect"])
+async def test_connection_changed_during_closing_command(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+    action: str,
+) -> None:
+    """Test a connect or disconnect while a logout reads the reply."""
+    client = stream_client_logged_in
+    fake_server.delays["logout"] = 0.5
+    logout_task = asyncio.create_task(client.logout())
+    await fake_server.wait_for(lambda: fake_server.commands == ["logout"])
+
+    await getattr(client, action)()
+
+    with pytest.raises(
+        ConnectError,
+        match=r"^Client connection was closed or replaced during the command$",
+    ):
+        await logout_task
+    assert client.connected is (action == "connect")
+
+
+@pytest.mark.parametrize("command", ["logout", "shutdown"])
+async def test_closing_command_timeout(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+    command: str,
+) -> None:
+    """Test that a closing command slower than the timeout closes the connection."""
+    stream_client_logged_in.timeout = 0.05
+    fake_server.delays[command] = 0.5
+
+    with pytest.raises(
+        ConnectError,
+        match=r"^Failed to read: timed out after 0\.05 seconds$",
+    ):
+        await getattr(stream_client_logged_in, command)()
+
+    assert not stream_client_logged_in.connected
+    await fake_server.wait_for(lambda: fake_server.open_connections == 0)
+
+
+async def test_closing_command_not_connected(stream_client: Client) -> None:
+    """Test logout and shutdown on a client that is not connected."""
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await stream_client.logout()
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await stream_client.shutdown()
+
+
+async def test_closing_command_waiting_during_connect(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a logout waiting during connect is not sent before login."""
+    client = stream_client_logged_in
+
+    async with client.command_lock:
+        logout_task = asyncio.create_task(client.logout())
+        await asyncio.sleep(0)
+        await client.connect()
+
+    with pytest.raises(
+        ConnectError,
+        match="Client connection was replaced while the command waited",
+    ):
+        await logout_task
+
+    assert client.connected
+    assert (await client.login()).response == "Welcome, Master"
+    assert fake_server.commands == []
+
+
+async def test_disconnect_while_closing_command_waits(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a logout waiting during disconnect is not sent."""
+    client = stream_client_logged_in
+
+    async with client.command_lock:
+        logout_task = asyncio.create_task(client.logout())
+        await asyncio.sleep(0)
+        await client.disconnect()
+
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await logout_task
+
+    assert fake_server.commands == []
+
+
 async def test_connect_refused(
     fake_server: FakeVLCServer,
     stream_client: Client,
@@ -590,6 +765,34 @@ async def _wait_for_time(client: Client, check: Callable[[int], bool]) -> int:
             return time
         await asyncio.sleep(0.1)
     pytest.fail(f"The player time {time} is not as expected")
+
+
+async def test_real_vlc_logout(real_vlc: RealVLC) -> None:
+    """Test logout and login again on a real VLC."""
+    client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
+    async with client:
+        await client.login()
+        await client.logout()
+        assert not client.connected
+
+        await client.connect()
+        await client.login()
+        assert (await client.status()).state is not None
+
+
+async def test_real_vlc_shutdown() -> None:
+    """Test shutdown on a real VLC of its own, because shutdown stops it."""
+    with run_real_vlc() as real_vlc:
+        client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
+        async with client:
+            await client.login()
+
+            await client.shutdown()
+
+            assert not client.connected
+            assert await asyncio.to_thread(real_vlc.process.wait, timeout=5) == 0
+            with pytest.raises(ConnectError, match="Failed to connect"):
+                await client.connect()
 
 
 async def test_real_vlc_command_parameters(real_vlc: RealVLC, media_file: str) -> None:
