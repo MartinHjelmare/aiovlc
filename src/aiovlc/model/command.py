@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 import contextlib
 from dataclasses import dataclass, field
+from decimal import Decimal
 import math
 from typing import TYPE_CHECKING, ClassVar, Literal, get_args
 
@@ -304,6 +305,35 @@ class Enqueue(PlaylistItemCommand):
     prefix = "enqueue"
 
 
+@dataclass
+class Faster(NoOutputCommand):
+    """Represent the faster command, which makes the playback rate faster."""
+
+    prefix = "faster"
+
+
+@dataclass
+class FastForward(NoOutputCommand):
+    """Represent the fastforward command.
+
+    The command makes an extra short jump forward in the stream.
+    It does not change the playback rate, which the VLC help text says.
+    """
+
+    prefix = "fastforward"
+
+
+@dataclass
+class Frame(NoOutputCommand):
+    """Represent the frame command.
+
+    The command pauses the stream. Each more call shows the next frame.
+    VLC returns an error when there is no input.
+    """
+
+    prefix = "frame"
+
+
 def _parse_integer_output(output: list[str], name: str) -> int:
     """Parse output with one integer. Empty output is zero."""
     try:
@@ -568,6 +598,13 @@ class Next(NoOutputCommand):
 
 
 @dataclass
+class Normal(NoOutputCommand):
+    """Represent the normal command, which sets the playback rate to normal."""
+
+    prefix = "normal"
+
+
+@dataclass
 class Pause(NoOutputCommand):
     """Represent the pause command."""
 
@@ -607,6 +644,17 @@ class Loop(ModeCommand):
     """Represent the loop command."""
 
     prefix = "loop"
+
+
+@dataclass
+class Rewind(NoOutputCommand):
+    """Represent the rewind command.
+
+    The command makes an extra short jump back in the stream.
+    It does not change the playback rate, which the VLC help text says.
+    """
+
+    prefix = "rewind"
 
 
 @dataclass
@@ -678,6 +726,53 @@ def _parse_audio_volume_line(line: str) -> int:
     Raise IndexError, OverflowError or ValueError if the line can not be parsed.
     """
     return int(float(line.split(" ")[3].replace(",", ".")))
+
+
+@dataclass
+class SetRate(NoOutputCommand):
+    """Represent the rate command, which sets the playback rate.
+
+    The rate is a setting of the playlist. It stays for the next items,
+    until the normal command or another rate. VLC 3 can not return the rate.
+    VLC limits the rate that it plays at, so a very high or low rate plays
+    at the limit.
+    """
+
+    prefix = "rate"
+    rate: float
+
+    def build_command(self) -> str:
+        """Return the full command string."""
+        try:
+            rate = float(self.rate)
+        except (OverflowError, TypeError, ValueError) as err:
+            raise CommandParameterError(
+                f"Invalid rate parameter: {_short_repr(self.rate)}",
+            ) from err
+        if not math.isfinite(rate) or rate <= 0:
+            raise CommandParameterError(
+                f"Parameter rate must be a finite number above 0: {rate}",
+            )
+        return f"{self.prefix} {_format_decimal(rate)}\n"
+
+
+def _format_decimal(value: float) -> str:
+    """Format a float with a dot, with no exponent and no trailing zeros.
+
+    VLC reads a number with a dot as the decimal separator,
+    and does not read an exponent.
+    """
+    text = format(Decimal(repr(value)), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+@dataclass
+class Slower(NoOutputCommand):
+    """Represent the slower command, which makes the playback rate slower."""
+
+    prefix = "slower"
 
 
 @dataclass

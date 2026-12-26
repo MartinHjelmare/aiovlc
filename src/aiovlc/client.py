@@ -20,6 +20,9 @@ from .model.command import (
     ChapterPrev,
     Clear,
     Enqueue,
+    Faster,
+    FastForward,
+    Frame,
     GetLength,
     GetLengthOutput,
     GetTime,
@@ -32,6 +35,7 @@ from .model.command import (
     IsPlayingOutput,
     Loop,
     Next,
+    Normal,
     Password,
     PasswordOutput,
     Pause,
@@ -39,12 +43,15 @@ from .model.command import (
     Prev,
     Random,
     Repeat,
+    Rewind,
     Seek,
     SeekPercent,
     SeekRelative,
     SetChapter,
+    SetRate,
     SetTitle,
     SetVolume,
+    Slower,
     Sort,
     SortKey,
     Stats,
@@ -318,6 +325,18 @@ class Client:
         """
         await Enqueue(playlist_item, options).send(self)
 
+    async def faster(self) -> None:
+        """Send the faster command to make the playback rate faster."""
+        await Faster().send(self)
+
+    async def fastforward(self) -> None:
+        """Send the fastforward command to make an extra short jump forward."""
+        await FastForward().send(self)
+
+    async def frame(self) -> None:
+        """Send the frame command to pause and show the next frame."""
+        await Frame().send(self)
+
     async def get_length(self) -> GetLengthOutput:
         """Send the get_length command."""
         return await GetLength().send(self)
@@ -345,6 +364,10 @@ class Client:
         """Send the next command."""
         await Next().send(self)
 
+    async def normal(self) -> None:
+        """Send the normal command to set the playback rate to normal."""
+        await Normal().send(self)
+
     async def pause(self) -> None:
         """Send the pause command."""
         await Pause().send(self)
@@ -368,6 +391,10 @@ class Client:
     async def loop(self, mode: Literal["on", "off"] | None = None) -> None:
         """Send the loop command."""
         await Loop(mode).send(self)
+
+    async def rewind(self) -> None:
+        """Send the rewind command to make an extra short jump back."""
+        await Rewind().send(self)
 
     async def seek(self, seconds: int) -> None:
         """Send the seek command."""
@@ -405,6 +432,10 @@ class Client:
         """
         await SetChapter(chapter).send(self)
 
+    async def set_rate(self, rate: float) -> None:
+        """Send the rate command to set the playback rate."""
+        await SetRate(rate).send(self)
+
     async def set_title(self, title: int) -> None:
         """Send the title command with a parameter to set the title.
 
@@ -416,6 +447,10 @@ class Client:
     async def set_volume(self, volume: int) -> None:
         """Send the volume command with a parameter to set volume."""
         await SetVolume(volume).send(self)
+
+    async def slower(self) -> None:
+        """Send the slower command to make the playback rate slower."""
+        await Slower().send(self)
 
     async def sort(self, key: SortKey) -> None:
         """Send the sort command to sort the playlist by the key."""

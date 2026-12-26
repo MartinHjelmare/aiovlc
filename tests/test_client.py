@@ -629,6 +629,42 @@ async def test_real_vlc_command_parameters(real_vlc: RealVLC, media_file: str) -
             await client.stop()
 
 
+async def test_real_vlc_rate_and_frame(real_vlc: RealVLC, media_file: str) -> None:
+    """Test the playback rate and frame commands against a real VLC."""
+    client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
+    async with client:
+        await client.login()
+        await client.clear()
+        try:
+            # VLC stops asynchronously. Wait until it has no input to step a frame in.
+            for _ in range(50):
+                if (await client.status()).input_loc is None:
+                    break
+                await asyncio.sleep(0.1)
+            with pytest.raises(CommandError, match=r"^Error in `frame'"):
+                await client.frame()
+
+            await client.add(media_file)
+            await _wait_for_state(client, "playing")
+            await client.set_rate(2)
+            await client.set_rate(0.5)
+            await client.faster()
+            await client.slower()
+            await client.normal()
+            await client.fastforward()
+            await client.rewind()
+
+            await client.frame()
+            await _wait_for_state(client, "paused")
+            # Each more call shows the next frame and keeps the stream paused.
+            await client.frame()
+            await _wait_for_state(client, "paused")
+        finally:
+            await client.normal()
+            await client.clear()
+            await client.stop()
+
+
 async def test_real_vlc_sort(real_vlc: RealVLC, media_file: str) -> None:
     """Test that the sort command changes the playlist order of a real VLC."""
     # A copy that sorts before the media file by title.
