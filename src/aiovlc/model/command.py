@@ -57,6 +57,7 @@ class Command[T]:
 
     log_command: bool = field(init=False, default=True)
     prefix: str = field(init=False)
+    # Only Password uses it. Client reads each command response to the prompt.
     read_terminator: str = field(init=False, default=DEFAULT_COMMAND_READ_TERMINATOR)
 
     async def send(self, client: Client) -> T:
@@ -65,13 +66,10 @@ class Command[T]:
 
     async def _send_command(self, client: Client) -> T:
         """Send the command."""
-        command_string = self.build_command()
-
-        async with client.command_lock:
-            if self.log_command:
-                LOGGER.debug("Sending command: %s", command_string.strip())
-            await client.write(command_string)
-            raw_output = await client.read(self.read_terminator)
+        raw_output = await client._send_command(  # noqa: SLF001
+            self.build_command(),
+            log_command=self.log_command,
+        )
 
         command_output = raw_output.split("\r\n")[:-1]
         LOGGER.debug("Command output: %s", command_output)
@@ -307,19 +305,30 @@ class Password(Command[PasswordOutput]):
         return PasswordOutput(response)
 
     async def send(self, client: Client) -> PasswordOutput:
-        """Send the command."""
+        """Send the command.
+
+        Read the password prompt, write the password and read the response in
+        one locked step. Skip the empty lines before the response line. After a
+        wrong password, the new password prompt stays in the stream for the next
+        login.
+        """
         # Check the password before the prompt is read,
         # so that a refused password does not consume the prompt.
         check_password(self.password)
-        await client.read("Password: ")
-        password_output = await super().send(client)
-        if DEFAULT_COMMAND_READ_TERMINATOR in password_output.response:
-            password_output.response = password_output.response.strip(
-                DEFAULT_COMMAND_READ_TERMINATOR,
-            )
-            return password_output
-        # Read until prompt
-        await client.read(DEFAULT_COMMAND_READ_TERMINATOR)
+        async with client.command_lock:
+            await client.read("Password: ")
+            await client.write(self.build_command())
+            response = ""
+            while not response.strip():
+                response = await client.read(self.read_terminator)
+            password_output = self.parse_output([response.rstrip("\r\n")])
+            if DEFAULT_COMMAND_READ_TERMINATOR in password_output.response:
+                # Older VLC versions put the command prompt on the welcome line.
+                password_output.response = password_output.response.strip(
+                    DEFAULT_COMMAND_READ_TERMINATOR,
+                )
+            else:
+                await client.read(DEFAULT_COMMAND_READ_TERMINATOR)
         return password_output
 
 

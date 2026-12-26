@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 from unittest.mock import AsyncMock, call
 
@@ -13,7 +14,9 @@ from aiovlc.exceptions import (
     CommandError,
     CommandParameterError,
     CommandParseError,
+    ConnectReadError,
 )
+from aiovlc.model.command import Password
 
 
 async def test_add_command(
@@ -455,11 +458,15 @@ async def test_password_command(
     [
         ([b"Wrong password\r\n"], AuthError, "Failed to login to VLC."),
         (
+            [b"\r\n", b"Wrong password\r\n"],
+            AuthError,
+            "Failed to login to VLC.",
+        ),
+        (
             [b"unexpected reply\r\n"],
             CommandError,
             "Unexpected password response: unexpected reply",
         ),
-        ([b"\r\n"], CommandError, "Empty password response"),
     ],
 )
 async def test_password_command_error(
@@ -484,6 +491,28 @@ async def test_password_command_error(
     assert str(err.value) == error_message
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(f"{password}\n".encode())
+
+
+async def test_password_command_connection_closed(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test that a connection closed after an empty password line raises."""
+    mock_reader, _ = transport.return_value
+    mock_reader.readuntil.side_effect = [
+        b"VLC media player 3.0.9.2 Vetinari\nPassword: ",
+        b"\r\n",
+        asyncio.IncompleteReadError(partial=b"", expected=None),
+    ]
+
+    with pytest.raises(ConnectReadError):
+        await client_connected.login()
+
+
+def test_password_parse_empty_output() -> None:
+    """Test the password command with empty output."""
+    with pytest.raises(CommandError, match="Empty password response"):
+        Password("test-password").parse_output([""])
 
 
 @pytest.mark.parametrize("line_break", ["\n", "\r", "\r\n"])
