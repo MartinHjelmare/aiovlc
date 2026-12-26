@@ -9,6 +9,7 @@ import os
 import pytest
 
 from .fake_server import (
+    ARGUMENT_RESPONSES,
     DEFAULT_RESPONSES,
     GREETING,
     PASSWORD_PROMPT,
@@ -33,7 +34,22 @@ CONTRACT_CASES: dict[str, list[str]] = {
     "argument": [
         "{password}",
         "volume 300",
+        "volume +10",
+        "volume -10",
         "seek 1",
+        "seek +5",
+        "seek -5",
+        "seek 50%",
+        "seek +10%",
+        "seek -10%",
+        "volup 1",
+        "volup 2",
+        "volup 3",
+        "volup 0",
+        "volup 41",
+        "volup x",
+        "voldown 1",
+        "voldown 2",
         "random on",
         "random off",
         "repeat on",
@@ -46,6 +62,7 @@ CONTRACT_CASES: dict[str, list[str]] = {
         "{password}",
         "add {media}",
         "enqueue {media}",
+        "add {media} :start-time=1 :no-video",
         "pause",
         "pause",
         "next",
@@ -135,3 +152,10 @@ def test_fake_server_contract_covers_responses() -> None:
     }
 
     assert set(DEFAULT_RESPONSES) <= names
+
+
+def test_fake_server_contract_covers_argument_responses() -> None:
+    """Test that each command line with an argument response is in a contract case."""
+    lines = {line for lines in CONTRACT_CASES.values() for line in lines}
+
+    assert set(ARGUMENT_RESPONSES) <= lines
