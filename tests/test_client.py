@@ -2384,7 +2384,7 @@ async def test_read_received_error() -> None:
     reader = asyncio.StreamReader()
     writer = AsyncMock(spec=asyncio.StreamWriter)
     client._reader, client._writer = reader, writer  # noqa: SLF001
-    client._set_logged_in(writer)  # noqa: SLF001
+    client._set_logged_in()  # noqa: SLF001
     reader.set_exception(ConnectionResetError("Connection reset by peer"))
 
     with pytest.raises(
@@ -2404,7 +2404,7 @@ async def test_read_received_eof() -> None:
     reader = asyncio.StreamReader()
     writer = AsyncMock(spec=asyncio.StreamWriter)
     client._reader, client._writer = reader, writer  # noqa: SLF001
-    client._set_logged_in(writer)  # noqa: SLF001
+    client._set_logged_in()  # noqa: SLF001
     reader.feed_eof()
 
     with pytest.raises(ConnectReadError) as err:
@@ -2427,7 +2427,7 @@ async def test_received_before_command_not_in_reader() -> None:
     reader, writer = await asyncio.open_connection(sock=client_sock)
     client = Client("test-password", timeout=1)
     client._reader, client._writer = reader, writer  # noqa: SLF001
-    client._set_logged_in(writer)  # noqa: SLF001
+    client._set_logged_in()  # noqa: SLF001
     received_lines: list[str] = []
 
     async def serve() -> None:
