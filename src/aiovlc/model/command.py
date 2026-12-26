@@ -16,6 +16,7 @@ from aiovlc.exceptions import (
     CommandError,
     CommandParameterError,
     CommandParseError,
+    ConnectError,
 )
 
 if TYPE_CHECKING:
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
 
 DEFAULT_COMMAND_READ_TERMINATOR = "> "
 LINE_BREAKS = ("\r", "\n")
+# VLC sends this reply to all connections when it shuts down.
+SHUTDOWN_REPLY = "Shutting down."
 SortKey = Literal["id", "title", "artist", "genre", "random", "duration", "album"]
 
 
@@ -955,6 +958,8 @@ class Password(Command[PasswordOutput]):
             parsed_output = response.lower()
             if "wrong password" in parsed_output:
                 raise AuthError("Failed to login to VLC.")
+            if response == SHUTDOWN_REPLY:
+                raise ConnectError("VLC is shutting down")
             if "welcome" not in parsed_output:
                 raise CommandError(f"Unexpected password response: {response}")
 
@@ -974,6 +979,9 @@ class Password(Command[PasswordOutput]):
         password, because the stream could then hold the rest of a reply that
         the next login or command would read. After a correct login, the
         connection is logged in, and the client can send commands.
+
+        Raise ConnectError if VLC replies that it is shutting down, because VLC
+        then closes the connection.
         """
         # Check the password before the prompt is read,
         # so that a refused password does not consume the prompt.
@@ -1211,7 +1219,7 @@ class Shutdown(ClosingCommand):
     """
 
     prefix = "shutdown"
-    reply = "Shutting down."
+    reply = SHUTDOWN_REPLY
 
 
 @dataclass

@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.16.0 (2026-12-26)
+
+### Features
+
+- Add track and video setting commands ([#427](https://github.com/MartinHjelmare/aiovlc/pull/427),
+  [`a068b2d`](https://github.com/MartinHjelmare/aiovlc/commit/a068b2d579b8c5ef0066233da4ea1fb7790e71cb))
+
+
 ## v0.15.0 (2026-12-26)
 
 ### Features

@@ -710,6 +710,29 @@ async def test_shutdown(
     assert fake_server.commands == ["shutdown"]
 
 
+async def test_login_after_shutdown(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test login on a connection that VLC closed with the shutdown reply."""
+    other_client = Client(
+        fake_server.password,
+        host="127.0.0.1",
+        port=fake_server.port,
+        timeout=1,
+    )
+    async with other_client:
+        await fake_server.wait_for(lambda: fake_server.open_connections == 2)
+        await stream_client_logged_in.shutdown()
+
+        # The password write can fail first, which is also a ConnectError.
+        with pytest.raises(ConnectError):
+            await other_client.login()
+
+        assert not other_client.connected
+    assert fake_server.commands == ["shutdown"]
+
+
 @pytest.mark.parametrize("command", ["logout", "shutdown"])
 async def test_closing_command_closed_without_reply(
     fake_server: FakeVLCServer,
@@ -933,12 +956,20 @@ async def test_real_vlc_shutdown() -> None:
     """Test shutdown on a real VLC of its own, because shutdown stops it."""
     with run_real_vlc() as real_vlc:
         client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
-        async with client:
+        other_client = Client(
+            real_vlc.password,
+            host=real_vlc.host,
+            port=real_vlc.port,
+        )
+        async with client, other_client:
             await client.login()
 
             await client.shutdown()
 
             assert not client.connected
+            with pytest.raises(ConnectError):
+                await other_client.login()
+            assert not other_client.connected
             assert await asyncio.to_thread(real_vlc.process.wait, timeout=5) == 0
             with pytest.raises(ConnectError, match="Failed to connect"):
                 await client.connect()
