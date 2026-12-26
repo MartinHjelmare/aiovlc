@@ -16,7 +16,8 @@ WILL_ECHO = b"\xff\xfb\x01"
 WONT_ECHO = b"\xff\xfc\x01"
 
 # The responses of a VLC player that is stopped and has an empty playlist.
-# A command line with an argument has no output, for example "add <item>".
+# A command line with an argument has no output, for example "add <item>",
+# except volup and voldown with a number of steps.
 DEFAULT_RESPONSES = {
     "add": (
         b"Error in `add' lua/intf/cli.lua:185: bad argument #1 to 'gmatch' "
@@ -47,6 +48,23 @@ DEFAULT_RESPONSES = {
     "status": b"( audio volume: 0 )\r\n( state stopped )\r\n",
     "stop": b"",
     "volume": b"0\r\n",
+    # The dummy audio output of the tests gives these volumes.
+    "voldown": b"( audio volume: 0 )\r\n",
+    "volup": b"( audio volume: 13 )\r\n",
+}
+
+# The volume step of VLC (256 / 20). With the dummy audio output of the tests,
+# "volup N" gives N steps from volume 0, max 512, and "voldown N" gives 0.
+VOLUME_STEP = 12.8
+VOLUME_MAX = 512
+VOLUME_STEP_COMMANDS = ("volup", "voldown")
+
+# The responses to command lines with an argument that have other output.
+ARGUMENT_RESPONSES = {
+    "volup x": (
+        b"Error in `volup x' lua/intf/cli.lua:442: bad argument #1 to 'foo' "
+        b"(number expected, got string)\r\n"
+    ),
 }
 
 
@@ -69,7 +87,7 @@ class FakeVLCServer:
     def __init__(self, password: str) -> None:
         """Set up the server."""
         self.password = password
-        self.responses = dict(DEFAULT_RESPONSES)
+        self.responses = DEFAULT_RESPONSES | ARGUMENT_RESPONSES
         self.delays: dict[str, float] = {}
         self.close_on: set[str] = set()
         self.welcome = b"Welcome, Master"
@@ -184,6 +202,14 @@ class FakeVLCServer:
             return b"\r\n"
         if command in self.responses:
             return self.responses[command]
+        steps = command.removeprefix(f"{name} ")
+        if name in VOLUME_STEP_COMMANDS and steps.isdigit():
+            volume = (
+                min(round(int(steps) * VOLUME_STEP), VOLUME_MAX)
+                if name == "volup"
+                else 0
+            )
+            return f"( audio volume: {volume} )\r\n".encode()
         if name in self.responses:
             # A command with an argument has no output, for example "volume 300".
             return b""

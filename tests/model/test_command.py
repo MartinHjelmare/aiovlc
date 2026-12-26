@@ -111,6 +111,99 @@ async def test_enqueue_command_error(
 
 
 @pytest.mark.parametrize(
+    ("options", "command_line"),
+    [
+        (None, b"add /media/song.mp3\n"),
+        ([], b"add /media/song.mp3\n"),
+        (["start-time=10"], b"add /media/song.mp3 :start-time=10\n"),
+        (
+            [":start-time=10", "no-video"],
+            b"add /media/song.mp3 :start-time=10 :no-video\n",
+        ),
+        (("run-time=5",), b"add /media/song.mp3 :run-time=5\n"),
+    ],
+)
+@pytest.mark.parametrize("command", ["add", "enqueue"])
+async def test_playlist_item_options(
+    transport: AsyncMock,
+    client_connected: Client,
+    command: Literal["add", "enqueue"],
+    options: list[str] | None,
+    command_line: bytes,
+) -> None:
+    """Test the add and enqueue commands with item options."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await getattr(client_connected, command)("/media/song.mp3", options)
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(
+        command_line.replace(b"add", command.encode(), 1),
+    )
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("options", "error_message"),
+    [
+        ([""], "Invalid option parameter: ''"),
+        ([":"], "Invalid option parameter: ':'"),
+        (["start-time=10 stop"], "Invalid option parameter: 'start-time=10 stop'"),
+        (["start-time=10\nstop"], "Invalid option parameter: 'start-time=10\\nstop'"),
+        (["start-time=10\rstop"], "Invalid option parameter: 'start-time=10\\rstop'"),
+        (["start-time=10\tstop"], "Invalid option parameter: 'start-time=10\\tstop'"),
+        (
+            ["no-video", "a b"],
+            "Invalid option parameter: 'a b'",
+        ),
+        (
+            "no-video",
+            "Parameter options must be a sequence of strings: 'no-video'",
+        ),
+        (
+            b"no-video",
+            "Parameter options must be a sequence of strings: b'no-video'",
+        ),
+        (5, "Parameter options must be a sequence of strings: 5"),
+        (
+            {"start-time": "10"},
+            "Parameter options must be a sequence of strings: {'start-time': '10'}",
+        ),
+        ([None], "Invalid option parameter: None"),
+        ([b"no-video"], "Invalid option parameter: b'no-video'"),
+        pytest.param(
+            10**5000,
+            "Parameter options must be a sequence of strings: <int too large to show>",
+            id="too_large",
+        ),
+        pytest.param(
+            [10**5000],
+            "Invalid option parameter: <int too large to show>",
+            id="too_large_option",
+        ),
+    ],
+)
+@pytest.mark.parametrize("command", ["add", "enqueue"])
+async def test_playlist_item_options_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    command: Literal["add", "enqueue"],
+    options: Any,
+    error_message: str,
+) -> None:
+    """Test the add and enqueue commands refuse invalid item options."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await getattr(client_connected, command)("/media/song.mp3", options)
+
+    assert str(err.value) == error_message
+    assert mock_writer.write.call_count == 0
+    assert mock_reader.readuntil.call_count == 0
+
+
+@pytest.mark.parametrize(
     ("read", "length"),
     [(b"372\r\n> ", 372), (b"\r\n> ", 0)],
 )
@@ -933,6 +1026,144 @@ async def test_seek_command_error(
     assert mock_writer.write.call_count == 0
 
 
+@pytest.mark.parametrize(
+    ("seconds", "command_line"),
+    [
+        (15, b"seek +15\n"),
+        (-5, b"seek -5\n"),
+        (0, b"seek +0\n"),
+        (2.9, b"seek +2\n"),
+        ("7", b"seek +7\n"),
+    ],
+)
+async def test_seek_relative_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    seconds: Any,
+    command_line: bytes,
+) -> None:
+    """Test the seek command with relative seconds."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.seek_relative(seconds)
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(command_line)
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("seconds", "error_message"),
+    [
+        ("10\nshutdown", "Invalid seconds parameter: '10\\nshutdown'"),
+        ("abc", "Invalid seconds parameter: 'abc'"),
+        (None, "Invalid seconds parameter: None"),
+        (float("inf"), "Invalid seconds parameter: inf"),
+        (float("nan"), "Invalid seconds parameter: nan"),
+        pytest.param(
+            10**5000,
+            "Invalid seconds parameter: <int too large to show>",
+            id="too_large",
+        ),
+    ],
+)
+async def test_seek_relative_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    seconds: Any,
+    error_message: str,
+) -> None:
+    """Test the seek command with relative seconds refuses invalid values."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.seek_relative(seconds)
+
+    assert str(err.value) == error_message
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.write.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("percent", "relative", "command_line"),
+    [
+        (50, False, b"seek 50%\n"),
+        (0, False, b"seek 0%\n"),
+        (100, False, b"seek 100%\n"),
+        (12.5, False, b"seek 12.5%\n"),
+        (33.33333, False, b"seek 33.333%\n"),
+        (99.9999, False, b"seek 100%\n"),
+        (1e-7, False, b"seek 0%\n"),
+        (-0.0, False, b"seek 0%\n"),
+        ("25", False, b"seek 25%\n"),
+        (10, True, b"seek +10%\n"),
+        (-10, True, b"seek -10%\n"),
+        (0, True, b"seek +0%\n"),
+        (-0.0001, True, b"seek +0%\n"),
+        (-12.25, True, b"seek -12.25%\n"),
+        (100, True, b"seek +100%\n"),
+        (-100, True, b"seek -100%\n"),
+    ],
+)
+async def test_seek_percent_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    percent: Any,
+    relative: bool,  # noqa: FBT001
+    command_line: bytes,
+) -> None:
+    """Test the seek command with a position in percent."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.seek_percent(percent, relative=relative)
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(command_line)
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("percent", "relative", "error_message"),
+    [
+        ("50\nshutdown", False, "Invalid percent parameter: '50\\nshutdown'"),
+        ("50%", False, "Invalid percent parameter: '50%'"),
+        ("abc", True, "Invalid percent parameter: 'abc'"),
+        (None, False, "Invalid percent parameter: None"),
+        (10**400, False, f"Invalid percent parameter: {10**400!r}"),
+        pytest.param(
+            10**5000,
+            False,
+            "Invalid percent parameter: <int too large to show>",
+            id="too_large",
+        ),
+        (float("inf"), True, "Parameter percent not in -100 to 100: inf"),
+        (float("nan"), False, "Parameter percent not in 0 to 100: nan"),
+        (-1, False, "Parameter percent not in 0 to 100: -1"),
+        (100.5, False, "Parameter percent not in 0 to 100: 100.5"),
+        (-100.5, True, "Parameter percent not in -100 to 100: -100.5"),
+        (101, True, "Parameter percent not in -100 to 100: 101"),
+    ],
+)
+async def test_seek_percent_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    percent: Any,
+    relative: bool,  # noqa: FBT001
+    error_message: str,
+) -> None:
+    """Test the seek command with a position in percent refuses invalid values."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.seek_percent(percent, relative=relative)
+
+    assert str(err.value) == error_message
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.write.call_count == 0
+
+
 @pytest.mark.parametrize("volume", [0, 300, 500])
 async def test_set_volume_command(
     transport: AsyncMock,
@@ -1317,6 +1548,160 @@ async def test_volume_command_error(
     assert str(err.value) == "Could not get volume."
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(b"volume\n")
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("delta", "command_line"),
+    [
+        (10, b"volume +10\n"),
+        (-10, b"volume -10\n"),
+        (0, b"volume +0\n"),
+        ("25", b"volume +25\n"),
+    ],
+)
+async def test_change_volume_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    delta: Any,
+    command_line: bytes,
+) -> None:
+    """Test the volume command with a relative change."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.change_volume(delta)
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(command_line)
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("delta", "error_message"),
+    [
+        ("10\nshutdown", "Invalid delta parameter: '10\\nshutdown'"),
+        ("abc", "Invalid delta parameter: 'abc'"),
+        (None, "Invalid delta parameter: None"),
+        (float("inf"), "Invalid delta parameter: inf"),
+        pytest.param(
+            10**5000,
+            "Invalid delta parameter: <int too large to show>",
+            id="too_large",
+        ),
+    ],
+)
+async def test_change_volume_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    delta: Any,
+    error_message: str,
+) -> None:
+    """Test the volume command with a relative change refuses invalid values."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.change_volume(delta)
+
+    assert str(err.value) == error_message
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.write.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("steps", "command_line", "read", "audio_volume"),
+    [
+        (None, b"1\n", b"( audio volume: 13 )\r\n> ", 13),
+        (2, b"2\n", b"( audio volume: 26 )\r\n> ", 26),
+        ("3", b"3\n", b"( audio volume: 38.4 )\r\n> ", 38),
+        (1, b"1\n", b"( audio volume: 0,0 )\r\n> ", 0),
+    ],
+)
+@pytest.mark.parametrize("command", ["volup", "voldown"])
+async def test_volume_step_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    command: Literal["volup", "voldown"],
+    steps: Any,
+    command_line: bytes,
+    read: bytes,
+    audio_volume: int,
+) -> None:
+    """Test the volup and voldown commands."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+    method = getattr(client_connected, command)
+
+    output = await (method() if steps is None else method(steps))
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(command.encode() + b" " + command_line)
+    assert mock_reader.readuntil.call_count == 1
+    assert output.audio_volume == audio_volume
+
+
+@pytest.mark.parametrize(
+    ("steps", "error_message"),
+    [
+        ("1\nshutdown", "Invalid steps parameter: '1\\nshutdown'"),
+        ("x", "Invalid steps parameter: 'x'"),
+        (None, "Invalid steps parameter: None"),
+        (float("inf"), "Invalid steps parameter: inf"),
+        (0, "Parameter steps must be 1 or more: 0"),
+        (-1, "Parameter steps must be 1 or more: -1"),
+        (0.5, "Parameter steps must be 1 or more: 0.5"),
+        pytest.param(
+            10**5000,
+            "Invalid steps parameter: <int too large to show>",
+            id="too_large",
+        ),
+    ],
+)
+@pytest.mark.parametrize("command", ["volup", "voldown"])
+async def test_volume_step_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    command: Literal["volup", "voldown"],
+    steps: Any,
+    error_message: str,
+) -> None:
+    """Test the volup and voldown commands refuse invalid values."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await getattr(client_connected, command)(steps)
+
+    assert str(err.value) == error_message
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.write.call_count == 0
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(b"> ", id="missing_line"),
+        pytest.param(b"13\r\n> ", id="volume_only"),
+        pytest.param(b"( audio volume: bad )\r\n> ", id="bad_volume"),
+        pytest.param(b"( audio volume: inf )\r\n> ", id="infinite_volume"),
+        pytest.param(b"( audio volume: )\r\n> ", id="short_line"),
+    ],
+)
+@pytest.mark.parametrize("command", ["volup", "voldown"])
+async def test_volume_step_command_parse_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    command: Literal["volup", "voldown"],
+    read: bytes,
+) -> None:
+    """Test the volup and voldown commands with output that can not be parsed."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    with pytest.raises(CommandParseError) as err:
+        await getattr(client_connected, command)()
+
+    assert str(err.value) == "Could not get volume."
+    assert mock_writer.write.call_count == 1
     assert mock_reader.readuntil.call_count == 1
 
 

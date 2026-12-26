@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 import contextlib
 import re
 from types import TracebackType
@@ -12,6 +13,7 @@ from .const import LOGGER
 from .exceptions import ConnectError, ConnectReadError
 from .model.command import (
     Add,
+    ChangeVolume,
     Clear,
     Enqueue,
     GetLength,
@@ -34,6 +36,8 @@ from .model.command import (
     Random,
     Repeat,
     Seek,
+    SeekPercent,
+    SeekRelative,
     SetVolume,
     Sort,
     SortKey,
@@ -43,7 +47,9 @@ from .model.command import (
     StatusOutput,
     Stop,
     Volume,
+    VolumeDown,
     VolumeOutput,
+    VolumeUp,
 )
 
 # A telnet echo option command: IAC ("Interpret As Command"), then a negotiation
@@ -250,17 +256,34 @@ class Client:
         """Login."""
         return await Password(self.password).send(self)
 
-    async def add(self, playlist_item: str) -> None:
-        """Send the add command."""
-        await Add(playlist_item).send(self)
+    async def add(
+        self,
+        playlist_item: str,
+        options: Sequence[str] | None = None,
+    ) -> None:
+        """Send the add command.
+
+        Each option is sent as " :option" after the item, for example
+        "start-time=10". An option must not contain white space.
+        VLC cuts the item at the first " :", so an item that contains
+        " :" can not be added.
+        """
+        await Add(playlist_item, options).send(self)
 
     async def clear(self) -> None:
         """Send the clear command."""
         await Clear().send(self)
 
-    async def enqueue(self, playlist_item: str) -> None:
-        """Send the enqueue command."""
-        await Enqueue(playlist_item).send(self)
+    async def enqueue(
+        self,
+        playlist_item: str,
+        options: Sequence[str] | None = None,
+    ) -> None:
+        """Send the enqueue command.
+
+        The options are sent as for the add command.
+        """
+        await Enqueue(playlist_item, options).send(self)
 
     async def get_length(self) -> GetLengthOutput:
         """Send the get_length command."""
@@ -316,6 +339,30 @@ class Client:
     async def seek(self, seconds: int) -> None:
         """Send the seek command."""
         await Seek(seconds).send(self)
+
+    async def seek_relative(self, seconds: int) -> None:
+        """Send the seek command to move seconds forward, or back if negative."""
+        await SeekRelative(seconds).send(self)
+
+    async def seek_percent(self, percent: float, *, relative: bool = False) -> None:
+        """Send the seek command with a position in percent of the length.
+
+        The percent is from 0 to 100, or from -100 to 100 if relative is True.
+        It is sent with max 3 decimals.
+        """
+        await SeekPercent(percent, relative=relative).send(self)
+
+    async def change_volume(self, delta: int) -> None:
+        """Send the volume command to change the volume by delta."""
+        await ChangeVolume(delta).send(self)
+
+    async def volup(self, steps: int = 1) -> VolumeOutput:
+        """Send the volup command and return the new volume."""
+        return await VolumeUp(steps).send(self)
+
+    async def voldown(self, steps: int = 1) -> VolumeOutput:
+        """Send the voldown command and return the new volume."""
+        return await VolumeDown(steps).send(self)
 
     async def set_volume(self, volume: int) -> None:
         """Send the volume command with a parameter to set volume."""

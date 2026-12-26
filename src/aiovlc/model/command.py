@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 import contextlib
 from dataclasses import dataclass, field
+import math
 from typing import TYPE_CHECKING, ClassVar, Literal, get_args
 
 from aiovlc.const import LOGGER
@@ -38,6 +40,64 @@ def check_no_line_break(name: str, value: object) -> str:
     if has_line_break(string_value):
         raise CommandParameterError(f"Parameter {name} must not contain line breaks")
     return string_value
+
+
+def check_int(name: str, value: int) -> int:
+    """Return the value as an integer, or raise if it can not be converted.
+
+    The value can be of another type at runtime, for example text or None.
+    """
+    try:
+        int_value = int(value)
+        # An integer with too many digits can not be formatted as text.
+        str(int_value)
+    except (OverflowError, TypeError, ValueError) as err:
+        raise CommandParameterError(
+            f"Invalid {name} parameter: {_short_repr(value)}",
+        ) from err
+    return int_value
+
+
+def _short_repr(value: object) -> str:
+    """Return the repr of a value, or its type if the repr fails.
+
+    The repr of an integer with too many digits raises ValueError.
+    """
+    try:
+        return repr(value)
+    except ValueError:
+        return f"<{type(value).__name__} too large to show>"
+
+
+def check_options(options: object) -> list[str]:
+    """Return the playlist item options without the colon at the start.
+
+    The options must be a sequence of strings, for example a list.
+    VLC reads each option up to the next space, so an option must not
+    contain white space. White space includes the line breaks.
+    """
+    if options is None:
+        return []
+    if not isinstance(options, Sequence) or isinstance(
+        options,
+        (str, bytes, bytearray),
+    ):
+        raise CommandParameterError(
+            f"Parameter options must be a sequence of strings: {_short_repr(options)}",
+        )
+    checked_options = []
+    for option in options:
+        if not isinstance(option, str):
+            raise CommandParameterError(
+                f"Invalid option parameter: {_short_repr(option)}",
+            )
+        string_option = option.removeprefix(":")
+        if not string_option or any(char.isspace() for char in string_option):
+            raise CommandParameterError(
+                f"Invalid option parameter: {_short_repr(option)}",
+            )
+        checked_options.append(string_option)
+    return checked_options
 
 
 def check_password(password: object) -> str:
@@ -105,14 +165,21 @@ class NoOutputCommand(Command[None]):
 
 @dataclass
 class PlaylistItemCommand(NoOutputCommand):
-    """Represent a command that adds a playlist item."""
+    """Represent a command that adds a playlist item.
+
+    Each option is sent as " :option" after the item, for example
+    "start-time=10" or ":no-video". VLC cuts the item at the first " :",
+    a space and a colon, so an item that contains " :" can not be added.
+    """
 
     playlist_item: str
+    options: Sequence[str] | None = None
 
     def build_command(self) -> str:
         """Return the full command string."""
         playlist_item = check_no_line_break("playlist_item", self.playlist_item)
-        return f"{self.prefix} {playlist_item}\n"
+        options = "".join(f" :{option}" for option in check_options(self.options))
+        return f"{self.prefix} {playlist_item}{options}\n"
 
 
 @dataclass
@@ -475,6 +542,59 @@ class Seek(NoOutputCommand):
 
 
 @dataclass
+class SeekRelative(NoOutputCommand):
+    """Represent the seek command with seconds relative to the current time."""
+
+    prefix = "seek"
+    seconds: int
+
+    def build_command(self) -> str:
+        """Return the full command string."""
+        seconds = check_int("seconds", self.seconds)
+        return f"{self.prefix} {seconds:+d}\n"
+
+
+@dataclass
+class SeekPercent(NoOutputCommand):
+    """Represent the seek command with a position in percent of the length.
+
+    The position is relative to the current position if relative is True.
+    """
+
+    prefix = "seek"
+    percent: float
+    relative: bool = False
+
+    def build_command(self) -> str:
+        """Return the full command string."""
+        try:
+            percent = float(self.percent)
+        except (OverflowError, TypeError, ValueError) as err:
+            raise CommandParameterError(
+                f"Invalid percent parameter: {_short_repr(self.percent)}",
+            ) from err
+        minimum = -100 if self.relative else 0
+        if not math.isfinite(percent) or not minimum <= percent <= 100:
+            raise CommandParameterError(
+                f"Parameter percent not in {minimum} to 100: {self.percent!r}",
+            )
+        # Send max 3 decimals, with no exponent, no trailing zeros and no -0.
+        percent = round(percent, 3) + 0.0
+        text = f"{abs(percent):.3f}".rstrip("0").rstrip(".")
+        if self.relative:
+            text = f"{'-' if percent < 0 else '+'}{text}"
+        return f"{self.prefix} {text}%\n"
+
+
+def _parse_audio_volume_line(line: str) -> int:
+    """Parse a line like "( audio volume: 13 )".
+
+    Raise IndexError, OverflowError or ValueError if the line can not be parsed.
+    """
+    return int(float(line.split(" ")[3].replace(",", ".")))
+
+
+@dataclass
 class Sort(NoOutputCommand):
     """Represent the sort command, which sorts the playlist by a key."""
 
@@ -586,7 +706,7 @@ class Status(Command[StatusOutput]):
         if len(output) != 2:
             raise CommandParseError("Could not get status.")
         try:
-            audio_volume = int(float(output[0].split(" ")[3].replace(",", ".")))
+            audio_volume = _parse_audio_volume_line(output[0])
             state = output[1].split(" ")[2]
         except (IndexError, OverflowError, ValueError) as err:
             raise CommandParseError("Could not get status.") from err
@@ -641,3 +761,61 @@ class SetVolume(NoOutputCommand):
         if volume not in self.VALID_VOLUME:
             raise CommandParameterError(f"Parameter volume not in {self.VALID_VOLUME}")
         return f"{self.prefix} {volume}\n"
+
+
+@dataclass
+class ChangeVolume(NoOutputCommand):
+    """Represent the volume command with a change relative to the current volume."""
+
+    prefix = "volume"
+    delta: int
+
+    def build_command(self) -> str:
+        """Return the full command string."""
+        delta = check_int("delta", self.delta)
+        return f"{self.prefix} {delta:+d}\n"
+
+
+@dataclass
+class VolumeStepCommand(Command[VolumeOutput]):
+    """Represent a command that changes the volume in steps.
+
+    VLC changes the volume by the volume step of its configuration for each
+    step, 12.8 (256 / 20) by default, and prints the new volume.
+    """
+
+    steps: int = 1
+
+    def build_command(self) -> str:
+        """Return the full command string."""
+        steps = check_int("steps", self.steps)
+        if steps < 1:
+            raise CommandParameterError(
+                f"Parameter steps must be 1 or more: {self.steps!r}",
+            )
+        return f"{self.prefix} {steps}\n"
+
+    def parse_output(self, output: list[str]) -> VolumeOutput:
+        """Parse command output."""
+        try:
+            line = output[0]
+            if not line.startswith("( audio volume: "):
+                raise ValueError(line)  # noqa: TRY301
+            audio_volume = _parse_audio_volume_line(line)
+        except (IndexError, OverflowError, ValueError) as err:
+            raise CommandParseError("Could not get volume.") from err
+        return VolumeOutput(audio_volume=audio_volume)
+
+
+@dataclass
+class VolumeUp(VolumeStepCommand):
+    """Represent the volup command."""
+
+    prefix = "volup"
+
+
+@dataclass
+class VolumeDown(VolumeStepCommand):
+    """Represent the voldown command."""
+
+    prefix = "voldown"

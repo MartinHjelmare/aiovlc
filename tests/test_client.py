@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import errno
 from pathlib import Path
 import re
@@ -388,6 +389,40 @@ async def test_command_without_output(
     ]
 
 
+async def test_command_parameters(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test the commands with relative and percent parameters and item options."""
+    client = stream_client_logged_in
+
+    await client.add("file:///music/test.wav", ["start-time=10", ":no-video"])
+    await client.enqueue("file:///music/next.wav", [":run-time=5"])
+    await client.seek_relative(15)
+    await client.seek_relative(-5)
+    await client.seek_percent(50)
+    await client.seek_percent(-10, relative=True)
+    await client.change_volume(-10)
+    assert (await client.volup()).audio_volume == 13
+    assert (await client.volup(2)).audio_volume == 26
+    assert (await client.volup(3)).audio_volume == 38
+    assert (await client.voldown()).audio_volume == 0
+
+    assert fake_server.commands == [
+        "add file:///music/test.wav :start-time=10 :no-video",
+        "enqueue file:///music/next.wav :run-time=5",
+        "seek +15",
+        "seek -5",
+        "seek 50%",
+        "seek -10%",
+        "volume -10",
+        "volup 1",
+        "volup 2",
+        "volup 3",
+        "voldown 1",
+    ]
+
+
 async def test_server_closes_connection(
     fake_server: FakeVLCServer,
     stream_client_logged_in: Client,
@@ -475,6 +510,52 @@ async def test_real_vlc_playing(real_vlc: RealVLC, media_file: str) -> None:
             await _wait_for_state(client, "paused")
             # VLC says that a paused stream is playing.
             assert (await client.is_playing()).is_playing is True
+        finally:
+            await client.clear()
+            await client.stop()
+
+
+async def _wait_for_time(client: Client, check: Callable[[int], bool]) -> int:
+    """Poll the time until the check is true. Poll for max 5 seconds."""
+    for _ in range(50):
+        if check(time := (await client.get_time()).time):
+            return time
+        await asyncio.sleep(0.1)
+    pytest.fail(f"The player time {time} is not as expected")
+
+
+async def test_real_vlc_command_parameters(real_vlc: RealVLC, media_file: str) -> None:
+    """Test item options, relative and percent seek and volume steps on a real VLC.
+
+    The player is paused, so that the time changes only with a seek.
+    """
+    client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
+    async with client:
+        await client.login()
+        await client.clear()
+        try:
+            await client.add(media_file, ["start-time=5"])
+            await _wait_for_state(client, "playing")
+            await _wait_for_time(client, lambda time: time >= 5)
+            await client.pause()
+            await _wait_for_state(client, "paused")
+            start = (await client.get_time()).time
+
+            await client.seek_relative(-3)
+            await _wait_for_time(client, lambda time: time == start - 3)
+
+            await client.seek_percent(50)
+            await _wait_for_time(client, lambda time: time == MEDIA_FILE_SECONDS // 2)
+
+            await client.seek_percent(-20, relative=True)
+            await _wait_for_time(
+                client,
+                lambda time: time == MEDIA_FILE_SECONDS * 3 // 10,
+            )
+
+            # The dummy audio output of the tests gives 13 for one step up.
+            assert (await client.volup()).audio_volume == 13
+            assert (await client.voldown()).audio_volume == 0
         finally:
             await client.clear()
             await client.stop()
