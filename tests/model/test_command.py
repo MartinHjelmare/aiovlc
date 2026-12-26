@@ -466,18 +466,20 @@ async def test_password_command(
 
 
 @pytest.mark.parametrize(
-    ("read", "error", "error_message"),
+    ("read", "error", "error_message", "connected"),
     [
-        ([b"Wrong password\r\n"], AuthError, "Failed to login to VLC."),
+        ([b"Wrong password\r\n"], AuthError, "Failed to login to VLC.", True),
         (
             [b"\r\n", b"Wrong password\r\n"],
             AuthError,
             "Failed to login to VLC.",
+            True,
         ),
         (
             [b"unexpected reply\r\n"],
             CommandError,
             "Unexpected password response: unexpected reply",
+            False,
         ),
     ],
 )
@@ -487,6 +489,7 @@ async def test_password_command_error(
     read: list[bytes],
     error: type[Exception],
     error_message: str,
+    connected: bool,  # noqa: FBT001
 ) -> None:
     """Test the password command errors."""
     password = "test-password"  # noqa: S105
@@ -503,6 +506,8 @@ async def test_password_command_error(
     assert str(err.value) == error_message
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(f"{password}\n".encode())
+    assert client_connected.connected is connected
+    assert mock_writer.close.call_count == (0 if connected else 1)
 
 
 async def test_password_command_connection_closed(

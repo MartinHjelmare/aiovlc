@@ -11,7 +11,7 @@ from urllib.parse import unquote
 import pytest
 
 from aiovlc.client import Client
-from aiovlc.exceptions import AuthError, ConnectError, ConnectReadError
+from aiovlc.exceptions import AuthError, CommandError, ConnectError, ConnectReadError
 from aiovlc.model.command import NoOutputCommand, StatusOutput
 
 from .conftest import MEDIA_FILE_SECONDS
@@ -226,12 +226,42 @@ async def test_login_wrong_password_twice(stream_client: Client) -> None:
     for _ in range(2):
         with pytest.raises(AuthError):
             await stream_client.login()
+        assert stream_client.connected
 
     stream_client.password = "test-password"  # noqa: S105
     output = await stream_client.login()
 
     assert output.response == "Welcome, Master"
     assert (await stream_client.status()).state == "stopped"
+
+
+async def test_login_unexpected_reply_closes_connection(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that an unexpected login reply closes the connection."""
+    fake_server.welcome = b"Unexpected reply"
+    await stream_client.connect()
+    await fake_server.wait_for(lambda: fake_server.open_connections == 1)
+
+    with pytest.raises(CommandError) as err:
+        await stream_client.login()
+
+    assert str(err.value) == "Unexpected password response: Unexpected reply"
+
+    assert not stream_client.connected
+    await fake_server.wait_for(lambda: fake_server.open_connections == 0)
+    with pytest.raises(ConnectError) as connect_err:
+        await stream_client.status()
+
+    assert str(connect_err.value) == "Client is not connected"
+    fake_server.welcome = b"Welcome, Master"
+    await stream_client.connect()
+    output = await stream_client.login()
+
+    assert output.response == "Welcome, Master"
+    assert (await stream_client.status()).state == "stopped"
+    assert fake_server.commands == ["status"]
 
 
 async def test_login_concurrent_with_command(
