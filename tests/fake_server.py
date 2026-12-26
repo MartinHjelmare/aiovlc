@@ -19,10 +19,13 @@ WONT_ECHO = b"\xff\xfc\x01"
 # A command line with an argument has no output, for example "add <item>",
 # except volup and voldown with a number of steps.
 DEFAULT_RESPONSES = {
+    # The list value commands list nothing when nothing plays, except achan.
+    "achan": b"+----[ stereo-mode ]\r\n+----[ end of stereo-mode ]\r\n",
     "add": (
         b"Error in `add' lua/intf/cli.lua:185: bad argument #1 to 'gmatch' "
         b"(string expected, got nil)\r\n"
     ),
+    "atrack": b"",
     "chapter": (
         b"Error in `chapter' lua/intf/cli.lua:462: bad argument #1 to 'get' "
         b"(vlc_object expected, got nil)\r\n"
@@ -46,6 +49,11 @@ DEFAULT_RESPONSES = {
         b"Error in `frame' lua/intf/cli.lua:516: bad argument #1 to "
         b"'trigger_callback' (vlc_object expected, got nil)\r\n"
     ),
+    # VLC gives an error when there is no video output.
+    "fullscreen": (
+        b"Error in `fullscreen' lua/modules/common.lua:16: VLC lua error in file "
+        b"lua/libs/video.c line 51 (function vlclua_fullscreen)\r\n"
+    ),
     "get_length": b"\r\n",
     "get_time": b"\r\n",
     "get_title": b"\r\n",
@@ -66,12 +74,14 @@ DEFAULT_RESPONSES = {
     "rewind": b"",
     "seek": b"",
     "slower": b"",
+    "snapshot": b"",
     "sort": (
         b"Valid sort keys are: id, title, artist, genre, random, duration, album.\r\n"
     ),
     "stats": b"",
     "status": b"( audio volume: 0 )\r\n( state stopped )\r\n",
     "stop": b"",
+    "strack": b"",
     "title": (
         b"Error in `title' lua/intf/cli.lua:462: bad argument #1 to 'get' "
         b"(vlc_object expected, got nil)\r\n"
@@ -84,10 +94,16 @@ DEFAULT_RESPONSES = {
         b"Error in `title_p' lua/intf/cli.lua:470: bad argument #1 to 'get' "
         b"(vlc_object expected, got nil)\r\n"
     ),
+    "vcrop": b"",
+    "vdeinterlace": b"",
+    "vdeinterlace_mode": b"",
     "volume": b"0\r\n",
     # The dummy audio output of the tests gives these volumes.
     "voldown": b"( audio volume: 0 )\r\n",
     "volup": b"( audio volume: 13 )\r\n",
+    "vratio": b"",
+    "vtrack": b"",
+    "vzoom": b"",
 }
 
 # The volume step of VLC (256 / 20). With the dummy audio output of the tests,
@@ -107,6 +123,14 @@ ARGUMENT_RESPONSES = {
     "title 1": (
         b"Error in `title 1' lua/intf/cli.lua:460: bad argument #1 to 'set' "
         b"(vlc_object expected, got nil)\r\n"
+    ),
+    "fullscreen on": (
+        b"Error in `fullscreen on' lua/modules/common.lua:16: VLC lua error in file "
+        b"lua/libs/video.c line 51 (function vlclua_fullscreen)\r\n"
+    ),
+    "fullscreen off": (
+        b"Error in `fullscreen off' lua/modules/common.lua:16: VLC lua error in file "
+        b"lua/libs/video.c line 51 (function vlclua_fullscreen)\r\n"
     ),
     "volup x": (
         b"Error in `volup x' lua/intf/cli.lua:442: bad argument #1 to 'foo' "
