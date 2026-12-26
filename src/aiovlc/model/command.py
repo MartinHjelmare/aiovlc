@@ -196,6 +196,35 @@ class GetTime(Command[GetTimeOutput]):
 
 
 @dataclass
+class GetTitleOutput(CommandOutput):
+    """Represent the get title command output."""
+
+    title: str
+
+
+@dataclass
+class GetTitle(Command[GetTitleOutput]):
+    """Represent the get title command.
+
+    The title is the title in the metadata of the current item, or the file
+    name. It is an empty string when nothing plays.
+    """
+
+    prefix = "get_title"
+
+    def parse_output(self, output: list[str]) -> GetTitleOutput:
+        """Parse command output.
+
+        VLC sends a line break in a title as it is. A line feed stays in
+        the line. A title with a carriage return and a line feed is on more
+        than one output line, and the lines are joined with a line feed.
+        """
+        if not output:
+            raise CommandParseError("Could not get title.")
+        return GetTitleOutput(title="\n".join(output))
+
+
+@dataclass
 class InfoOutput(CommandOutput):
     """Represent the info command output."""
 
@@ -267,6 +296,32 @@ def _parse_info_section(line: str) -> int | str:
     with contextlib.suppress(ValueError):
         section = int(section)
     return section
+
+
+@dataclass
+class IsPlayingOutput(CommandOutput):
+    """Represent the is playing command output."""
+
+    is_playing: bool
+
+
+@dataclass
+class IsPlaying(Command[IsPlayingOutput]):
+    """Represent the is playing command.
+
+    VLC says that the stream is playing also when it is paused.
+    """
+
+    prefix = "is_playing"
+
+    def parse_output(self, output: list[str]) -> IsPlayingOutput:
+        """Parse command output."""
+        match output:
+            case ["1"]:
+                return IsPlayingOutput(is_playing=True)
+            case ["0"]:
+                return IsPlayingOutput(is_playing=False)
+        raise CommandParseError("Could not get is playing.")
 
 
 @dataclass
@@ -434,6 +489,77 @@ class Sort(NoOutputCommand):
         # Send the valid key, not the parameter, which could be a str subclass.
         key = self.VALID_KEYS[self.VALID_KEYS.index(self.key)]
         return f"{self.prefix} {key}\n"
+
+
+@dataclass
+class StatsOutput(CommandOutput):
+    """Represent the stats command output."""
+
+    input_bytes_read: int  # KiB
+    input_bitrate: int  # kb/s
+    demux_bytes_read: int  # KiB
+    demux_bitrate: int  # kb/s
+    demux_corrupted: int
+    discontinuities: int
+    video_decoded: int
+    frames_displayed: int
+    frames_lost: int
+    audio_decoded: int
+    buffers_played: int
+    buffers_lost: int
+
+
+@dataclass
+class Stats(Command[StatsOutput | None]):
+    """Represent the stats command.
+
+    The output is None when nothing plays.
+    """
+
+    prefix = "stats"
+    # The labels of the output lines and the fields that they give.
+    # Lines with other labels are skipped, for example the lines that
+    # other VLC versions add.
+    FIELDS: ClassVar[dict[str, str]] = {
+        "input bytes read": "input_bytes_read",
+        "input bitrate": "input_bitrate",
+        "demux bytes read": "demux_bytes_read",
+        "demux bitrate": "demux_bitrate",
+        "demux corrupted": "demux_corrupted",
+        "discontinuities": "discontinuities",
+        "video decoded": "video_decoded",
+        "frames displayed": "frames_displayed",
+        "frames lost": "frames_lost",
+        "audio decoded": "audio_decoded",
+        "buffers played": "buffers_played",
+        "buffers lost": "buffers_lost",
+    }
+
+    def parse_output(self, output: list[str]) -> StatsOutput | None:
+        """Parse command output.
+
+        Example line: "| input bytes read :      228 KiB"
+        """
+        if not output:
+            return None
+        values: dict[str, int] = {}
+        for line in output:
+            if not line.startswith("| "):
+                continue
+            label, separator, raw_value = line[2:].partition(":")
+            if not separator or (name := self.FIELDS.get(label.strip())) is None:
+                continue
+            try:
+                values[name] = int(raw_value.split()[0])
+            except (IndexError, ValueError) as err:
+                raise CommandParseError(
+                    f"Could not get stats: invalid value for {name}: "
+                    f"{raw_value.strip()}",
+                ) from err
+        for name in self.FIELDS.values():
+            if name not in values:
+                raise CommandParseError(f"Could not get stats: missing {name}.")
+        return StatsOutput(**values)
 
 
 @dataclass
