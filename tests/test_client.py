@@ -6,6 +6,8 @@ import asyncio
 from collections.abc import Callable
 import errno
 from pathlib import Path
+import re
+import shutil
 from unittest.mock import AsyncMock, call
 from urllib.parse import unquote
 
@@ -13,7 +15,7 @@ import pytest
 
 from aiovlc.client import Client
 from aiovlc.exceptions import AuthError, CommandError, ConnectError, ConnectReadError
-from aiovlc.model.command import NoOutputCommand, StatusOutput
+from aiovlc.model.command import Command, NoOutputCommand, StatusOutput
 
 from .conftest import MEDIA_FILE_SECONDS
 from .fake_server import FakeVLCServer
@@ -24,6 +26,24 @@ class Title(NoOutputCommand):
     """Represent the title command, with the output ignored."""
 
     prefix = "title"
+
+
+class PlaylistIds(Command[list[int]]):
+    """Represent the playlist command, with the ids of the playlist items.
+
+    The library has no playlist command, because the output changes in VLC 4.
+    """
+
+    prefix = "playlist 1"
+
+    def parse_output(self, output: list[str]) -> list[int]:
+        """Return the item ids in playlist order."""
+        # Example: "| 4 - a.wav (00:00:10)", "|*3 - b.wav" for the current item.
+        return [
+            int(match.group(1))
+            for line in output
+            if (match := re.match(r"\|[ *](\d+) - ", line))
+        ]
 
 
 async def test_client_connect_disconnect(transport: AsyncMock, client: Client) -> None:
@@ -528,6 +548,32 @@ async def test_real_vlc_command_parameters(real_vlc: RealVLC, media_file: str) -
         finally:
             await client.clear()
             await client.stop()
+
+
+async def test_real_vlc_sort(real_vlc: RealVLC, media_file: str) -> None:
+    """Test that the sort command changes the playlist order of a real VLC."""
+    # A copy that sorts before the media file by title.
+    other_file = real_vlc.media_dir / "another.wav"
+    shutil.copy(media_file, other_file)
+    other_file.chmod(0o644)
+    client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
+    async with client:
+        await client.login()
+        await client.clear()
+        try:
+            await client.enqueue(media_file)
+            await client.enqueue(str(other_file))
+            ids = await PlaylistIds().send(client)
+            assert len(ids) == 2
+
+            await client.sort("title")
+            assert await PlaylistIds().send(client) == ids[::-1]
+
+            await client.sort("id")
+            assert await PlaylistIds().send(client) == ids
+        finally:
+            other_file.unlink()
+            await client.clear()
 
 
 async def test_prompt_in_output(
