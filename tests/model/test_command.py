@@ -1027,7 +1027,10 @@ async def test_unknown_command(stream_client_logged_in: Client) -> None:
     """Test that the client can be used after an unknown command."""
     command = Bogus()
 
-    with pytest.raises(CommandError, match="Unknown Command"):
+    with pytest.raises(
+        CommandError,
+        match=r"^Unknown command `bogus'\. Type `help' for help\.$",
+    ):
         await command.send(stream_client_logged_in)
 
     assert (await stream_client_logged_in.status()).state == "stopped"
