@@ -13,6 +13,8 @@ from .const import LOGGER
 from .exceptions import ConnectError, ConnectReadError
 from .model.command import (
     Add,
+    AudioChannel,
+    AudioTrack,
     ChangeVolume,
     Chapter,
     ChapterNext,
@@ -23,6 +25,7 @@ from .model.command import (
     Faster,
     FastForward,
     Frame,
+    Fullscreen,
     GetLength,
     GetLengthOutput,
     GetTime,
@@ -34,6 +37,7 @@ from .model.command import (
     InfoOutput,
     IsPlaying,
     IsPlayingOutput,
+    ListValueOutput,
     Logout,
     Loop,
     Next,
@@ -49,12 +53,22 @@ from .model.command import (
     Seek,
     SeekPercent,
     SeekRelative,
+    SetAudioChannel,
+    SetAudioTrack,
     SetChapter,
     SetRate,
+    SetSubtitleTrack,
     SetTitle,
+    SetVideoCrop,
+    SetVideoDeinterlace,
+    SetVideoDeinterlaceMode,
+    SetVideoRatio,
+    SetVideoTrack,
+    SetVideoZoom,
     SetVolume,
     Shutdown,
     Slower,
+    Snapshot,
     Sort,
     SortKey,
     Stats,
@@ -62,10 +76,17 @@ from .model.command import (
     Status,
     StatusOutput,
     Stop,
+    SubtitleTrack,
     Title,
     TitleNext,
     TitleOutput,
     TitlePrev,
+    VideoCrop,
+    VideoDeinterlace,
+    VideoDeinterlaceMode,
+    VideoRatio,
+    VideoTrack,
+    VideoZoom,
     Volume,
     VolumeDown,
     VolumeOutput,
@@ -658,6 +679,101 @@ class Client:
     async def volume(self) -> VolumeOutput:
         """Send the volume command."""
         return await Volume().send(self)
+
+    async def atrack(self) -> ListValueOutput:
+        """Send the atrack command and return the audio tracks."""
+        return await AudioTrack().send(self)
+
+    async def set_atrack(self, track_id: int) -> None:
+        """Send the atrack command to set the audio track. -1 disables audio."""
+        await SetAudioTrack(track_id).send(self)
+
+    async def vtrack(self) -> ListValueOutput:
+        """Send the vtrack command and return the video tracks."""
+        return await VideoTrack().send(self)
+
+    async def set_vtrack(self, track_id: int) -> None:
+        """Send the vtrack command to set the video track. -1 disables video."""
+        await SetVideoTrack(track_id).send(self)
+
+    async def strack(self) -> ListValueOutput:
+        """Send the strack command and return the subtitle tracks."""
+        return await SubtitleTrack().send(self)
+
+    async def set_strack(self, track_id: int) -> None:
+        """Send the strack command to set the subtitle track. -1 disables subtitles."""
+        await SetSubtitleTrack(track_id).send(self)
+
+    async def achan(self) -> ListValueOutput:
+        """Send the achan command and return the audio channel modes."""
+        return await AudioChannel().send(self)
+
+    async def set_achan(self, mode: int) -> None:
+        """Send the achan command to set the audio channel mode."""
+        await SetAudioChannel(mode).send(self)
+
+    async def vratio(self) -> ListValueOutput:
+        """Send the vratio command and return the aspect ratios."""
+        return await VideoRatio().send(self)
+
+    async def set_vratio(self, ratio: str) -> None:
+        """Send the vratio command to set the aspect ratio, for example "16:9".
+
+        The Default choice has an empty value and can not be set.
+        """
+        await SetVideoRatio(ratio).send(self)
+
+    async def vcrop(self) -> ListValueOutput:
+        """Send the vcrop command and return the crop ratios."""
+        return await VideoCrop().send(self)
+
+    async def set_vcrop(self, crop: str) -> None:
+        """Send the vcrop command to set the crop ratio, for example "4:3".
+
+        The Default choice has an empty value and can not be set.
+        """
+        await SetVideoCrop(crop).send(self)
+
+    async def vzoom(self) -> ListValueOutput:
+        """Send the vzoom command and return the zoom factors."""
+        return await VideoZoom().send(self)
+
+    async def set_vzoom(self, zoom: float) -> None:
+        """Send the vzoom command to set the zoom factor, for example 0.5."""
+        await SetVideoZoom(zoom).send(self)
+
+    async def vdeinterlace(self) -> ListValueOutput:
+        """Send the vdeinterlace command and return the deinterlace states."""
+        return await VideoDeinterlace().send(self)
+
+    async def set_vdeinterlace(self, mode: int) -> None:
+        """Send the vdeinterlace command to set deinterlace.
+
+        0 is off, 1 is on and -1 is automatic.
+        """
+        await SetVideoDeinterlace(mode).send(self)
+
+    async def vdeinterlace_mode(self) -> ListValueOutput:
+        """Send the vdeinterlace_mode command and return the deinterlace modes."""
+        return await VideoDeinterlaceMode().send(self)
+
+    async def set_vdeinterlace_mode(self, mode: str) -> None:
+        """Send the vdeinterlace_mode command to set the mode, for example "yadif"."""
+        await SetVideoDeinterlaceMode(mode).send(self)
+
+    async def fullscreen(self, mode: Literal["on", "off"] | None = None) -> None:
+        """Send the fullscreen command to turn fullscreen on, off or toggle it.
+
+        Raise CommandError when there is no video output.
+        """
+        await Fullscreen(mode).send(self)
+
+    async def snapshot(self) -> None:
+        """Send the snapshot command.
+
+        VLC writes the snapshot file on its host and does not return the path.
+        """
+        await Snapshot().send(self)
 
 
 def _decode(read: bytes) -> str:

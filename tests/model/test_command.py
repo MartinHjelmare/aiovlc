@@ -20,6 +20,7 @@ from aiovlc.exceptions import (
     ConnectReadError,
 )
 from aiovlc.model.command import (
+    ListValueChoice,
     NoOutputCommand,
     Password,
     StatsOutput,
@@ -2079,6 +2080,299 @@ async def test_volume_step_command_parse_error(
 
     assert str(err.value) == "Could not get volume."
     assert mock_writer.write.call_count == 1
+    assert mock_reader.readuntil.call_count == 1
+
+
+LIST_VALUE_COMMANDS = [
+    "atrack",
+    "vtrack",
+    "strack",
+    "achan",
+    "vratio",
+    "vcrop",
+    "vzoom",
+    "vdeinterlace",
+    "vdeinterlace_mode",
+]
+
+
+@pytest.mark.parametrize(
+    ("read", "choices"),
+    [
+        pytest.param(b"> ", [], id="empty"),
+        pytest.param(
+            b"+----[ stereo-mode ]\r\n+----[ end of stereo-mode ]\r\n> ",
+            [],
+            id="no_choices",
+        ),
+        pytest.param(
+            b"+----[ audio-es ]\r\n"
+            b"| -1 - Disable\r\n"
+            b"| 1 - Track 1 - [English] *\r\n"
+            b"| 2 - Track 2 - [Swedish]\r\n"
+            b"+----[ end of audio-es ]\r\n> ",
+            [
+                ListValueChoice(value="-1", label="Disable", current=False),
+                ListValueChoice(value="1", label="Track 1 - [English]", current=True),
+                ListValueChoice(value="2", label="Track 2 - [Swedish]", current=False),
+            ],
+            id="tracks",
+        ),
+        pytest.param(
+            b"+----[ aspect-ratio ]\r\n"
+            b"|  - Default *\r\n"
+            b"| 16:9 - 16:9\r\n"
+            b"| 4:3 - 4:3\r\n"
+            b"+----[ end of aspect-ratio ]\r\n> ",
+            [
+                ListValueChoice(value="", label="Default", current=True),
+                ListValueChoice(value="16:9", label="16:9", current=False),
+                ListValueChoice(value="4:3", label="4:3", current=False),
+            ],
+            id="empty_value",
+        ),
+        pytest.param(
+            b"+----[ zoom ]\r\n| 1 -  *\r\n\r\n+----[ end of zoom ]\r\n> ",
+            [ListValueChoice(value="1", label="", current=True)],
+            id="empty_label_and_empty_line",
+        ),
+    ],
+)
+@pytest.mark.parametrize("command", LIST_VALUE_COMMANDS)
+async def test_list_value_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    command: str,
+    read: bytes,
+    choices: list[ListValueChoice],
+) -> None:
+    """Test the list value commands."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    output = await getattr(client_connected, command)()
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(f"{command}\n".encode())
+    assert mock_reader.readuntil.call_count == 1
+    assert output.choices == choices
+
+
+@pytest.mark.parametrize(
+    ("read", "line"),
+    [
+        pytest.param(b"16:9 - 16:9\r\n> ", "16:9 - 16:9", id="no_prefix"),
+        pytest.param(b"| Disable\r\n> ", "| Disable", id="no_separator"),
+        pytest.param(b"|\r\n> ", "|", id="empty_value_line"),
+    ],
+)
+@pytest.mark.parametrize("command", LIST_VALUE_COMMANDS)
+async def test_list_value_command_parse_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    command: str,
+    read: bytes,
+    line: str,
+) -> None:
+    """Test the list value commands with a line that can not be parsed."""
+    mock_reader, _ = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    with pytest.raises(CommandParseError) as err:
+        await getattr(client_connected, command)()
+
+    assert str(err.value) == f"Unexpected line in list value output: {line}"
+
+
+@pytest.mark.parametrize(
+    ("method", "value", "command_line"),
+    [
+        ("set_atrack", 2, b"atrack 2\n"),
+        ("set_atrack", -1, b"atrack -1\n"),
+        ("set_atrack", "3", b"atrack 3\n"),
+        ("set_vtrack", 0, b"vtrack 0\n"),
+        ("set_strack", -1, b"strack -1\n"),
+        ("set_achan", 1, b"achan 1\n"),
+        ("set_vdeinterlace", -1, b"vdeinterlace -1\n"),
+        ("set_vratio", "16:9", b"vratio 16:9\n"),
+        ("set_vcrop", "185:100", b"vcrop 185:100\n"),
+        ("set_vdeinterlace_mode", "yadif2x", b"vdeinterlace_mode yadif2x\n"),
+        ("set_vzoom", 0.25, b"vzoom 0.25\n"),
+        ("set_vzoom", 2, b"vzoom 2\n"),
+        ("set_vzoom", 2.0, b"vzoom 2\n"),
+        ("set_vzoom", "1.5", b"vzoom 1.5\n"),
+        ("set_vzoom", 1e-5, b"vzoom 0.00001\n"),
+        ("set_vzoom", 1e16, b"vzoom 10000000000000000\n"),
+    ],
+)
+async def test_set_list_value_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    method: str,
+    value: Any,
+    command_line: bytes,
+) -> None:
+    """Test the commands that set a list value."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await getattr(client_connected, method)(value)
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(command_line)
+    assert mock_reader.readuntil.call_count == 1
+
+
+async def test_set_list_value_command_str_subclass(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test that a text value is sent as a str, not as a str subclass."""
+
+    class Ratio(str):
+        __slots__ = ()
+
+        def __str__(self) -> str:
+            return "16:9\nshutdown"
+
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.set_vratio(Ratio("4:3"))
+
+    assert mock_writer.write.call_args == call(b"vratio 4:3\n")
+
+
+@pytest.mark.parametrize(
+    ("method", "value", "error_message"),
+    [
+        ("set_atrack", "1\nshutdown", "Invalid track_id parameter: '1\\nshutdown'"),
+        ("set_atrack", "x", "Invalid track_id parameter: 'x'"),
+        ("set_vtrack", None, "Invalid track_id parameter: None"),
+        ("set_strack", float("nan"), "Invalid track_id parameter: nan"),
+        ("set_achan", "", "Invalid mode parameter: ''"),
+        pytest.param(
+            "set_vdeinterlace",
+            10**5000,
+            "Invalid mode parameter: <int too large to show>",
+            id="too_large",
+        ),
+        ("set_vratio", "", "Invalid ratio parameter: ''"),
+        ("set_vratio", "16:9\nshutdown", "Invalid ratio parameter: '16:9\\nshutdown'"),
+        ("set_vratio", "16:9\rshutdown", "Invalid ratio parameter: '16:9\\rshutdown'"),
+        ("set_vcrop", "4:3 x", "Invalid crop parameter: '4:3 x'"),
+        ("set_vcrop", "4:3\t", "Invalid crop parameter: '4:3\\t'"),
+        ("set_vcrop", 4, "Invalid crop parameter: 4"),
+        ("set_vdeinterlace_mode", None, "Invalid mode parameter: None"),
+        ("set_vzoom", "x", "Invalid zoom parameter: 'x'"),
+        ("set_vzoom", None, "Invalid zoom parameter: None"),
+        pytest.param(
+            "set_vzoom",
+            10**5000,
+            "Invalid zoom parameter: <int too large to show>",
+            id="zoom_too_large",
+        ),
+        (
+            "set_vzoom",
+            0,
+            "Parameter zoom must be a finite number more than 0: 0",
+        ),
+        (
+            "set_vzoom",
+            -1.5,
+            "Parameter zoom must be a finite number more than 0: -1.5",
+        ),
+        (
+            "set_vzoom",
+            float("inf"),
+            "Parameter zoom must be a finite number more than 0: inf",
+        ),
+        (
+            "set_vzoom",
+            "nan",
+            "Parameter zoom must be a finite number more than 0: 'nan'",
+        ),
+    ],
+)
+async def test_set_list_value_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    method: str,
+    value: Any,
+    error_message: str,
+) -> None:
+    """Test the commands that set a list value refuse invalid values."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await getattr(client_connected, method)(value)
+
+    assert str(err.value) == error_message
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.write.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("mode", "command_line"),
+    [(None, b"fullscreen\n"), ("on", b"fullscreen on\n"), ("off", b"fullscreen off\n")],
+)
+async def test_fullscreen_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    mode: Literal["on", "off"] | None,
+    command_line: bytes,
+) -> None:
+    """Test the fullscreen command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.fullscreen(mode)
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(command_line)
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize("mode", ["bogus", "on\nshutdown", ""])
+async def test_fullscreen_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    mode: Any,
+) -> None:
+    """Test the fullscreen command refuses invalid modes."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError):
+        await client_connected.fullscreen(mode)
+
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.write.call_count == 0
+
+
+async def test_fullscreen_command_no_video_output(
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that the fullscreen command raises CommandError without video output."""
+    with pytest.raises(CommandError, match=r"^Error in `fullscreen' "):
+        await stream_client_logged_in.fullscreen()
+    with pytest.raises(CommandError, match=r"^Error in `fullscreen on' "):
+        await stream_client_logged_in.fullscreen("on")
+
+    assert (await stream_client_logged_in.status()).state == "stopped"
+
+
+async def test_snapshot_command(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test the snapshot command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.snapshot()
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"snapshot\n")
     assert mock_reader.readuntil.call_count == 1
 
 

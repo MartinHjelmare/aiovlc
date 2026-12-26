@@ -255,7 +255,7 @@ class PlaylistItemCommand(NoOutputCommand):
 
 @dataclass
 class ModeCommand(NoOutputCommand):
-    """Represent a command that turns a playlist mode on, off or toggles it."""
+    """Represent a command that turns a mode on, off or toggles it."""
 
     VALID_MODES: ClassVar[tuple[str | None, ...]] = (None, "on", "off")
     mode: Literal["on", "off"] | None = None
@@ -402,6 +402,16 @@ class Frame(NoOutputCommand):
     """
 
     prefix = "frame"
+
+
+@dataclass
+class Fullscreen(ModeCommand):
+    """Represent the fullscreen command.
+
+    VLC gives an error when there is no video output.
+    """
+
+    prefix = "fullscreen"
 
 
 def _parse_integer_output(output: list[str], name: str) -> int:
@@ -624,6 +634,294 @@ class IsPlaying(Command[IsPlayingOutput]):
             case ["0"]:
                 return IsPlayingOutput(is_playing=False)
         raise CommandParseError("Could not get is playing.")
+
+
+@dataclass
+class ListValueChoice:
+    """Represent a choice of a list value command.
+
+    The value is the text that VLC prints. It can be empty, for example
+    for the default aspect ratio.
+
+    The current choice is the one with " *" at the end of the line, so a
+    label that ends with " *" also makes a choice current. A list can have no
+    current choice, for example after a value that is not a choice was set.
+    """
+
+    value: str
+    label: str
+    current: bool
+
+
+@dataclass
+class ListValueOutput(CommandOutput):
+    """Represent the output of a list value command.
+
+    The list is empty when nothing plays or when the output, for example
+    the video output, does not exist.
+    """
+
+    choices: list[ListValueChoice] = field(default_factory=list)
+
+
+def _parse_list_value_output(output: list[str]) -> ListValueOutput:
+    """Parse the output of a list value command.
+
+    Example output:
+    "+----[ audio-es ]"
+    "| -1 - Disable"
+    "| 1 - Track 1 - [English] *"
+    "+----[ end of audio-es ]"
+
+    The current choice ends with " *". The label can contain " - ",
+    so the line is split on the first " - ".
+    """
+    choices: list[ListValueChoice] = []
+    for line in output:
+        if not line or line.startswith("+----["):
+            continue
+        if not line.startswith("| "):
+            raise CommandParseError(f"Unexpected line in list value output: {line}")
+        text = line[2:]
+        current = text.endswith(" *")
+        text = text.removesuffix(" *")
+        value, separator, label = text.partition(" - ")
+        if not separator:
+            raise CommandParseError(f"Unexpected line in list value output: {line}")
+        choices.append(ListValueChoice(value=value, label=label, current=current))
+    return ListValueOutput(choices=choices)
+
+
+@dataclass
+class ListValueCommand(Command[ListValueOutput]):
+    """Represent a command that lists the choices of a VLC setting."""
+
+    def parse_output(self, output: list[str]) -> ListValueOutput:
+        """Parse command output."""
+        return _parse_list_value_output(output)
+
+
+@dataclass
+class SetListValueCommand[V](NoOutputCommand):
+    """Represent a command that sets a VLC setting to a value.
+
+    VLC gives no error for a value that is not a choice of the setting.
+    """
+
+    parameter: ClassVar[str]
+    value: V
+
+    def build_command(self) -> str:
+        """Return the full command string."""
+        return f"{self.prefix} {self.format_value()}\n"
+
+    @abstractmethod
+    def format_value(self) -> str:
+        """Check the value and return it as text."""
+
+
+@dataclass
+class SetIntListValueCommand(SetListValueCommand[int]):
+    """Represent a command that sets a VLC setting to an integer."""
+
+    def format_value(self) -> str:
+        """Check the value and return it as text."""
+        return str(check_int(self.parameter, self.value))
+
+
+@dataclass
+class SetFloatListValueCommand(SetListValueCommand[float]):
+    """Represent a command that sets a VLC setting to a number more than zero."""
+
+    def format_value(self) -> str:
+        """Check the value and return it as text.
+
+        The text has a dot, no exponent and no trailing zeros.
+        """
+        try:
+            value = float(self.value)
+        except (OverflowError, TypeError, ValueError) as err:
+            raise CommandParameterError(
+                f"Invalid {self.parameter} parameter: {_short_repr(self.value)}",
+            ) from err
+        if not math.isfinite(value) or value <= 0:
+            raise CommandParameterError(
+                f"Parameter {self.parameter} must be a finite number more than 0: "
+                f"{_short_repr(self.value)}",
+            )
+        text = format(Decimal(repr(value)), "f")
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        return text
+
+
+@dataclass
+class SetTextListValueCommand(SetListValueCommand[str]):
+    """Represent a command that sets a VLC setting to a text value.
+
+    VLC reads the value to the end of the line, but the values of these
+    settings have no white space, so a value with white space is refused.
+    """
+
+    def format_value(self) -> str:
+        """Check the value and return it."""
+        if (
+            not isinstance(self.value, str)
+            or not self.value
+            or any(char.isspace() for char in self.value)
+        ):
+            raise CommandParameterError(
+                f"Invalid {self.parameter} parameter: {_short_repr(self.value)}",
+            )
+        # Send a str, not the parameter, which could be a str subclass.
+        return str.__str__(self.value)
+
+
+@dataclass
+class AudioTrack(ListValueCommand):
+    """Represent the atrack command, which lists the audio tracks."""
+
+    prefix = "atrack"
+
+
+@dataclass
+class SetAudioTrack(SetIntListValueCommand):
+    """Represent the atrack command, which sets the audio track. -1 disables it."""
+
+    prefix = "atrack"
+    parameter = "track_id"
+
+
+@dataclass
+class VideoTrack(ListValueCommand):
+    """Represent the vtrack command, which lists the video tracks."""
+
+    prefix = "vtrack"
+
+
+@dataclass
+class SetVideoTrack(SetIntListValueCommand):
+    """Represent the vtrack command, which sets the video track. -1 disables it."""
+
+    prefix = "vtrack"
+    parameter = "track_id"
+
+
+@dataclass
+class SubtitleTrack(ListValueCommand):
+    """Represent the strack command, which lists the subtitle tracks."""
+
+    prefix = "strack"
+
+
+@dataclass
+class SetSubtitleTrack(SetIntListValueCommand):
+    """Represent the strack command, which sets the subtitle track. -1 disables it."""
+
+    prefix = "strack"
+    parameter = "track_id"
+
+
+@dataclass
+class AudioChannel(ListValueCommand):
+    """Represent the achan command, which lists the audio channel modes."""
+
+    prefix = "achan"
+
+
+@dataclass
+class SetAudioChannel(SetIntListValueCommand):
+    """Represent the achan command, which sets the audio channel mode."""
+
+    prefix = "achan"
+    parameter = "mode"
+
+
+@dataclass
+class VideoRatio(ListValueCommand):
+    """Represent the vratio command, which lists the aspect ratios."""
+
+    prefix = "vratio"
+
+
+@dataclass
+class SetVideoRatio(SetTextListValueCommand):
+    """Represent the vratio command, which sets the aspect ratio, for example 16:9.
+
+    The Default choice has an empty value and can not be set with this command.
+    """
+
+    prefix = "vratio"
+    parameter = "ratio"
+
+
+@dataclass
+class VideoCrop(ListValueCommand):
+    """Represent the vcrop command, which lists the crop ratios."""
+
+    prefix = "vcrop"
+
+
+@dataclass
+class SetVideoCrop(SetTextListValueCommand):
+    """Represent the vcrop command, which sets the crop ratio, for example 4:3.
+
+    The Default choice has an empty value and can not be set with this command.
+    """
+
+    prefix = "vcrop"
+    parameter = "crop"
+
+
+@dataclass
+class VideoZoom(ListValueCommand):
+    """Represent the vzoom command, which lists the zoom factors."""
+
+    prefix = "vzoom"
+
+
+@dataclass
+class SetVideoZoom(SetFloatListValueCommand):
+    """Represent the vzoom command, which sets the zoom factor, for example 0.5."""
+
+    prefix = "vzoom"
+    parameter = "zoom"
+
+
+@dataclass
+class VideoDeinterlace(ListValueCommand):
+    """Represent the vdeinterlace command, which lists the deinterlace states."""
+
+    prefix = "vdeinterlace"
+
+
+@dataclass
+class SetVideoDeinterlace(SetIntListValueCommand):
+    """Represent the vdeinterlace command, which sets deinterlace.
+
+    0 is off, 1 is on and -1 is automatic.
+    """
+
+    prefix = "vdeinterlace"
+    parameter = "mode"
+
+
+@dataclass
+class VideoDeinterlaceMode(ListValueCommand):
+    """Represent the vdeinterlace_mode command, which lists the deinterlace modes."""
+
+    prefix = "vdeinterlace_mode"
+
+
+@dataclass
+class SetVideoDeinterlaceMode(SetTextListValueCommand):
+    """Represent the vdeinterlace_mode command, which sets the deinterlace mode.
+
+    Example modes: auto, blend, yadif.
+    """
+
+    prefix = "vdeinterlace_mode"
+    parameter = "mode"
 
 
 @dataclass
@@ -936,6 +1234,16 @@ class Sort(NoOutputCommand):
         # Send the valid key, not the parameter, which could be a str subclass.
         key = self.VALID_KEYS[self.VALID_KEYS.index(self.key)]
         return f"{self.prefix} {key}\n"
+
+
+@dataclass
+class Snapshot(NoOutputCommand):
+    """Represent the snapshot command.
+
+    VLC writes the snapshot file on its host and does not give the path.
+    """
+
+    prefix = "snapshot"
 
 
 @dataclass

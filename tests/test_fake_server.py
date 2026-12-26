@@ -64,6 +64,21 @@ CONTRACT_CASES: dict[str, list[str]] = {
         "repeat off",
         "loop on",
         "loop off",
+        # Nothing plays, so there is no input or video output and VLC sets no
+        # value, except for achan, which has an audio output. The lines up to
+        # vdeinterlace_mode only check that the response is empty.
+        "atrack 1",
+        "vtrack -1",
+        "strack 2",
+        "achan 1",
+        "vratio 16:9",
+        "vcrop 4:3",
+        "vzoom 0.5",
+        "vdeinterlace 1",
+        "vdeinterlace_mode yadif",
+        # There is no video output, so VLC gives an error.
+        "fullscreen on",
+        "fullscreen off",
         "unknown x y",
     ],
     "playlist_item": [

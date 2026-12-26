@@ -21,7 +21,12 @@ from aiovlc.exceptions import (
     ConnectError,
     ConnectReadError,
 )
-from aiovlc.model.command import Command, NoOutputCommand, StatusOutput
+from aiovlc.model.command import (
+    Command,
+    ListValueChoice,
+    NoOutputCommand,
+    StatusOutput,
+)
 
 from .conftest import MEDIA_FILE_SECONDS
 from .fake_server import FakeVLCServer
@@ -942,6 +947,80 @@ async def test_real_vlc_sort(real_vlc: RealVLC, media_file: str) -> None:
         finally:
             other_file.unlink()
             await client.clear()
+
+
+async def test_list_value_commands(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test the list value commands and the commands that set a value."""
+    client = stream_client_logged_in
+    fake_server.responses |= {
+        "vratio": (
+            b"+----[ aspect-ratio ]\r\n"
+            b"|  - Default\r\n"
+            b"| 16:9 - 16:9 *\r\n"
+            b"| 4:3 - 4:3\r\n"
+            b"+----[ end of aspect-ratio ]\r\n"
+        ),
+    }
+
+    assert (await client.atrack()).choices == []
+    assert (await client.achan()).choices == []
+    await client.set_vratio("16:9")
+    assert (await client.vratio()).choices == [
+        ListValueChoice(value="", label="Default", current=False),
+        ListValueChoice(value="16:9", label="16:9", current=True),
+        ListValueChoice(value="4:3", label="4:3", current=False),
+    ]
+    await client.set_atrack(1)
+    await client.set_vzoom(0.5)
+    await client.snapshot()
+
+    assert fake_server.commands == [
+        "atrack",
+        "achan",
+        "vratio 16:9",
+        "vratio",
+        "atrack 1",
+        "vzoom 0.5",
+        "snapshot",
+    ]
+
+
+async def test_real_vlc_track_and_video_commands(
+    real_vlc: RealVLC,
+    media_file: str,
+) -> None:
+    """Test the track, fullscreen and snapshot commands on a real VLC."""
+    client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
+    async with client:
+        await client.login()
+        await client.clear()
+        try:
+            await client.add(media_file)
+            await _wait_for_state(client, "playing")
+
+            assert (await client.atrack()).choices == [
+                ListValueChoice(value="-1", label="Disable", current=False),
+                ListValueChoice(value="0", label="Track 1", current=True),
+            ]
+            await client.set_atrack(-1)
+            assert (await client.atrack()).choices == [
+                ListValueChoice(value="-1", label="Disable", current=True),
+                ListValueChoice(value="0", label="Track 1", current=False),
+            ]
+            await client.set_atrack(0)
+            assert (await client.vtrack()).choices == []
+            assert (await client.strack()).choices == []
+            # There is no video output in the tests.
+            assert (await client.vratio()).choices == []
+            with pytest.raises(CommandError, match=r"^Error in `fullscreen' "):
+                await client.fullscreen()
+            await client.snapshot()
+        finally:
+            await client.clear()
+            await client.stop()
 
 
 @pytest.mark.parametrize(
