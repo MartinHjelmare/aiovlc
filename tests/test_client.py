@@ -887,17 +887,30 @@ async def test_connect_refused(
         await stream_client.connect()
 
 
+async def _input_is_open(client: Client) -> bool:
+    """Return if VLC has opened the input and knows its length.
+
+    VLC reports the playing state and the input before it has opened the file.
+    Until then the length is 0 or -1, and the info and the tracks are empty.
+    """
+    return (await client.get_length()).length > 0
+
+
 async def _wait_for_state(client: Client, state: str) -> StatusOutput:
-    """Poll the status until the player has the state and an input.
+    """Poll the status until the player has the state and an open input.
 
     VLC can report the state before the input. Poll for max 5 seconds.
     """
     for _ in range(50):
         status = await client.status()
-        if status.state == state and status.input_loc is not None:
+        if (
+            status.state == state
+            and status.input_loc is not None
+            and await _input_is_open(client)
+        ):
             return status
         await asyncio.sleep(0.1)
-    pytest.fail(f"The player status is {status}, not {state} with an input")
+    pytest.fail(f"The player status is {status}, not {state} with an open input")
 
 
 async def test_real_vlc_playing(real_vlc: RealVLC, media_file: str) -> None:
@@ -1221,13 +1234,17 @@ async def test_real_vlc_prompt_at_line_start(
 
 
 async def _wait_for_title(client: Client, name: str) -> None:
-    """Poll the title until it is the file name. Poll for max 5 seconds."""
+    """Poll until the title is the file name and the input is open.
+
+    Do not use the status: it can not be parsed for a file name with a line break.
+    Poll for max 5 seconds.
+    """
     title = name.replace("\r\n", "\n")
     for _ in range(50):
-        if (await client.get_title()).title == title:
+        if (await client.get_title()).title == title and await _input_is_open(client):
             return
         await asyncio.sleep(0.1)
-    pytest.fail(f"The title is not {title!r}")
+    pytest.fail(f"The title is not {title!r} with an open input")
 
 
 async def test_real_vlc_title_like_error_line(
