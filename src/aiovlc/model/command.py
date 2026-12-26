@@ -311,24 +311,41 @@ class Password(Command[PasswordOutput]):
         one locked step. Skip the empty lines before the response line. After a
         wrong password, the new password prompt stays in the stream for the next
         login.
+
+        Close the connection if the login fails for another reason than a wrong
+        password, because the stream could then hold the rest of a reply that
+        the next login or command would read.
         """
         # Check the password before the prompt is read,
         # so that a refused password does not consume the prompt.
         check_password(self.password)
         async with client.command_lock:
-            await client.read("Password: ")
-            await client.write(self.build_command())
-            response = ""
-            while not response.strip():
-                response = await client.read(self.read_terminator)
-            password_output = self.parse_output([response.rstrip("\r\n")])
-            if DEFAULT_COMMAND_READ_TERMINATOR in password_output.response:
-                # Older VLC versions put the command prompt on the welcome line.
-                password_output.response = password_output.response.strip(
-                    DEFAULT_COMMAND_READ_TERMINATOR,
-                )
-            else:
-                await client.read(DEFAULT_COMMAND_READ_TERMINATOR)
+            writer = client._writer  # noqa: SLF001
+            try:
+                password_output = await self._login(client)
+            except AuthError:
+                raise
+            except BaseException:
+                if writer is not None:
+                    client._close(writer)  # noqa: SLF001
+                raise
+        return password_output
+
+    async def _login(self, client: Client) -> PasswordOutput:
+        """Read the prompt, write the password and read the response."""
+        await client.read("Password: ")
+        await client.write(self.build_command())
+        response = ""
+        while not response.strip():
+            response = await client.read(self.read_terminator)
+        password_output = self.parse_output([response.rstrip("\r\n")])
+        if DEFAULT_COMMAND_READ_TERMINATOR in password_output.response:
+            # Older VLC versions put the command prompt on the welcome line.
+            password_output.response = password_output.response.strip(
+                DEFAULT_COMMAND_READ_TERMINATOR,
+            )
+        else:
+            await client.read(DEFAULT_COMMAND_READ_TERMINATOR)
         return password_output
 
 
