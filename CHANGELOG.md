@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.9.4 (2026-12-26)
+
+### Bug Fixes
+
+- Decode with replacement and strip telnet commands
+  ([#408](https://github.com/MartinHjelmare/aiovlc/pull/408),
+  [`15cb42d`](https://github.com/MartinHjelmare/aiovlc/commit/15cb42d521a7bc984e7bbd265ab2695118dab95e))
+
+
 ## v0.9.3 (2026-12-26)
 
 ### Bug Fixes
