@@ -2,6 +2,26 @@
 
 <!-- version list -->
 
+## v0.9.0 (2026-12-26)
+
+### Bug Fixes
+
+- Add debug option and client subcommand to CLI
+  ([#400](https://github.com/MartinHjelmare/aiovlc/pull/400),
+  [`157ba2c`](https://github.com/MartinHjelmare/aiovlc/commit/157ba2c663a080bb902689d11c84a6991814f3ba))
+
+### Documentation
+
+- Import asyncio in the usage example and add usage to the README
+  ([#402](https://github.com/MartinHjelmare/aiovlc/pull/402),
+  [`05164de`](https://github.com/MartinHjelmare/aiovlc/commit/05164deb2b3badd975b672635ed18d9809214072))
+
+### Breaking Changes
+
+- The CLI client is now a subcommand. Use `aiovlc client --password ...` instead of `aiovlc
+  --password ...`. The library API does not change.
+
+
 ## v0.8.3 (2026-12-25)
 
 ### Bug Fixes
