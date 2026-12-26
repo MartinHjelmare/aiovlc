@@ -34,6 +34,12 @@ class Title(NoOutputCommand):
     prefix = "title"
 
 
+class VolumeUpText(NoOutputCommand):
+    """Represent the volup command with a text argument, which VLC refuses."""
+
+    prefix = "volup x"
+
+
 class PlaylistIds(Command[list[int]]):
     """Represent the playlist command, with the ids of the playlist items.
 
@@ -742,6 +748,31 @@ async def _wait_for_title(client: Client, name: str) -> None:
             return
         await asyncio.sleep(0.1)
     pytest.fail(f"The title is not {title!r}")
+
+
+async def test_real_vlc_title_like_error_line(
+    real_vlc: RealVLC,
+    media_file: str,
+) -> None:
+    """Test a title that starts with "Error in" on a real VLC."""
+    name = "Error in x.wav"
+    other_file = real_vlc.media_dir / name
+    shutil.copy(media_file, other_file)
+    other_file.chmod(0o644)
+    client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
+    async with client:
+        await client.login()
+        await client.clear()
+        try:
+            await client.add(str(other_file))
+            await _wait_for_title(client, name)
+            # An error of a command with an argument still raises.
+            with pytest.raises(CommandError, match=r"^Error in `volup x' "):
+                await VolumeUpText().send(client)
+        finally:
+            other_file.unlink()
+            await client.clear()
+            await client.stop()
 
 
 async def test_prompt_in_output(
