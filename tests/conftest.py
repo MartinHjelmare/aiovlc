@@ -50,7 +50,7 @@ async def client_connected_fixture(client: Client) -> Client:
     The mocked stream has no login, so the client is set as logged in.
     """
     await client.connect()
-    client._set_logged_in(client._writer)  # noqa: SLF001
+    client._set_logged_in()  # noqa: SLF001
     return client
 
 
