@@ -14,6 +14,8 @@ PASSWORD_PROMPT = b"Password: "
 PROMPT = b"> "
 WILL_ECHO = b"\xff\xfb\x01"
 WONT_ECHO = b"\xff\xfc\x01"
+# The seconds to wait between the parts of a split response.
+SPLIT_WAIT = 0.02
 
 # The responses of a VLC player that is stopped and has an empty playlist.
 # A command line with an argument has no output, for example "add <item>",
@@ -149,6 +151,8 @@ class FakeVLCServer:
     - delays: The seconds to wait before the response, for each command name.
     - close_on: The command names that make the server close the connection.
     - welcome: The line that the server sends after the correct password.
+    - splits: For each command name, the byte offsets where the server splits
+      the response with the prompt, with a short wait after each part.
 
     The received command lines are in commands. Passwords are not included.
     The number of client connections that are open is in open_connections.
@@ -161,6 +165,7 @@ class FakeVLCServer:
         self.responses = DEFAULT_RESPONSES | ARGUMENT_RESPONSES
         self.delays: dict[str, float] = {}
         self.close_on: set[str] = set()
+        self.splits: dict[str, tuple[int, ...]] = {}
         self.welcome = b"Welcome, Master"
         self.commands: list[str] = []
         self.open_connections = 0
@@ -264,7 +269,15 @@ class FakeVLCServer:
             if delay := self.delays.get(name):
                 await asyncio.sleep(delay)
 
-            writer.write(self._get_output(command, name) + PROMPT)
+            response = self._get_output(command, name) + PROMPT
+            start = 0
+            for offset in self.splits.get(name, ()):
+                writer.write(response[start:offset])
+                await writer.drain()
+                # Wait, so that the client reads the part before the rest comes.
+                await asyncio.sleep(SPLIT_WAIT)
+                start = offset
+            writer.write(response[start:])
             await writer.drain()
 
     def _get_output(self, command: str, name: str) -> bytes:
