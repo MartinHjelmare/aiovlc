@@ -663,6 +663,69 @@ async def test_command_waiting_for_lock_cancelled(
     assert fake_server.commands == ["status", "volume"]
 
 
+async def test_command_waiting_during_connect(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a command waiting during connect is not sent before login."""
+    client = stream_client_logged_in
+
+    async with client.command_lock:
+        volume_task = asyncio.create_task(client.volume())
+        await asyncio.sleep(0)
+        await client.connect()
+        await fake_server.wait_for(lambda: fake_server.open_connections == 1)
+
+    with pytest.raises(
+        ConnectError,
+        match="Client connection was replaced while the command waited",
+    ):
+        await volume_task
+
+    assert client.connected
+    assert (await client.login()).response == "Welcome, Master"
+    assert (await client.volume()).audio_volume == 0
+    assert fake_server.commands == ["volume"]
+
+
+async def test_command_not_connected_while_lock_held(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that a command on a client with no connection is not sent later."""
+    client = stream_client
+
+    async with client.command_lock:
+        volume_task = asyncio.create_task(client.volume())
+        await asyncio.sleep(0)
+        await client.connect()
+
+    with pytest.raises(ConnectError, match="Client is not connected"):
+        await volume_task
+
+    assert (await client.login()).response == "Welcome, Master"
+    assert (await client.volume()).audio_volume == 0
+    assert fake_server.commands == ["volume"]
+
+
+async def test_disconnect_while_command_waits(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a command waiting during disconnect is not sent."""
+    client = stream_client_logged_in
+
+    async with client.command_lock:
+        volume_task = asyncio.create_task(client.volume())
+        await asyncio.sleep(0)
+        await client.disconnect()
+
+    with pytest.raises(ConnectError, match="Client is not connected"):
+        await volume_task
+
+    assert fake_server.commands == []
+
+
 async def test_server_closes_connection_closes_client(
     fake_server: FakeVLCServer,
     stream_client_logged_in: Client,
