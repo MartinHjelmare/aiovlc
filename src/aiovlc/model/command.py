@@ -694,19 +694,27 @@ class Rewind(NoOutputCommand):
 
 @dataclass
 class Seek(NoOutputCommand):
-    """Represent the seek command."""
+    """Represent the seek command with an absolute position in seconds.
+
+    VLC reads a negative value as a relative seek, so it is refused.
+    Use SeekRelative to move relative to the current time.
+    """
 
     prefix = "seek"
     seconds: int
 
     def build_command(self) -> str:
         """Return the full command string."""
+        seconds = check_int("seconds", self.seconds)
+        # Check the value before int() cuts it, so -0.5 is refused too.
         try:
-            seconds = int(self.seconds)
-        except (OverflowError, TypeError, ValueError) as err:
+            negative = bool(self.seconds < 0)
+        except TypeError:
+            negative = seconds < 0
+        if negative:
             raise CommandParameterError(
-                f"Invalid seconds parameter: {self.seconds!r}",
-            ) from err
+                f"Parameter seconds must be 0 or more: {_short_repr(self.seconds)}",
+            )
         return f"{self.prefix} {seconds}\n"
 
 
