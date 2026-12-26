@@ -302,6 +302,111 @@ async def test_login_unexpected_reply_closes_connection(
     assert fake_server.commands == ["status"]
 
 
+async def test_command_before_login(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that a command before login is refused and not sent."""
+    client = stream_client
+    await client.connect()
+
+    assert not client.logged_in
+    with pytest.raises(ConnectError, match=r"^Client is not logged in$"):
+        await client.status()
+    with pytest.raises(ConnectError, match=r"^Client is not logged in$"):
+        await client.logout()
+    with pytest.raises(ConnectError, match=r"^Client is not logged in$"):
+        await client.shutdown()
+
+    assert client.connected
+    assert (await client.login()).response == "Welcome, Master"
+    assert client.logged_in
+    assert (await client.status()).state == "stopped"
+    assert fake_server.password_lines == 1
+    assert fake_server.commands == ["status"]
+
+
+async def test_command_after_wrong_password(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that a command after a wrong password is refused and not sent."""
+    client = stream_client
+    client.password = "wrong-password"  # noqa: S105
+    await client.connect()
+
+    with pytest.raises(AuthError):
+        await client.login()
+
+    assert not client.logged_in
+    with pytest.raises(ConnectError, match=r"^Client is not logged in$"):
+        await client.status()
+
+    assert client.connected
+    client.password = "test-password"  # noqa: S105
+    assert (await client.login()).response == "Welcome, Master"
+    assert (await client.status()).state == "stopped"
+    assert fake_server.password_lines == 2
+    assert fake_server.commands == ["status"]
+
+
+async def test_command_waiting_for_failed_login(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that a command waiting for a failed login is refused and not sent."""
+    client = stream_client
+    client.password = "wrong-password"  # noqa: S105
+    await client.connect()
+
+    login_result, status_result = await asyncio.gather(
+        client.login(),
+        client.status(),
+        return_exceptions=True,
+    )
+
+    assert isinstance(login_result, AuthError)
+    assert isinstance(status_result, ConnectError)
+    assert str(status_result) == "Client is not logged in"
+    assert client.connected
+    assert fake_server.password_lines == 1
+    assert fake_server.commands == []
+
+
+async def test_logged_in(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that logged_in is only true for the connection that logged in."""
+    client = stream_client
+    assert not client.logged_in
+
+    await client.connect()
+    await client.login()
+    assert client.logged_in
+
+    await client.disconnect()
+    assert not client.logged_in
+
+    await client.connect()
+    assert not client.logged_in
+    await client.login()
+    await client.connect()
+    assert not client.logged_in
+    await client.login()
+
+    await client.logout()
+    assert not client.logged_in
+
+    await client.connect()
+    await client.login()
+    client.timeout = 0.05
+    fake_server.delays["status"] = 0.2
+    with pytest.raises(ConnectError, match=r"^Failed to read: timed out"):
+        await client.status()
+    assert not client.logged_in
+
+
 async def test_login_concurrent_with_command(
     fake_server: FakeVLCServer,
     stream_client: Client,
@@ -592,6 +697,7 @@ async def test_shutdown(
         await stream_client_logged_in.shutdown()
 
         assert not stream_client_logged_in.connected
+        assert not stream_client_logged_in.logged_in
         with pytest.raises(ConnectError, match=r"^Client is not connected$"):
             await stream_client_logged_in.status()
         with pytest.raises(ConnectReadError) as err:
