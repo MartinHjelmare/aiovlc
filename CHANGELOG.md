@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.17.2 (2026-12-26)
+
+### Bug Fixes
+
+- Refuse a command before login ([#432](https://github.com/MartinHjelmare/aiovlc/pull/432),
+  [`bc266e6`](https://github.com/MartinHjelmare/aiovlc/commit/bc266e6d26e2fd176584f05141c8e5668b46a44b))
+
+
 ## v0.17.1 (2026-12-26)
 
 ### Bug Fixes
