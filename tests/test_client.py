@@ -13,8 +13,14 @@ from urllib.parse import unquote
 
 import pytest
 
-from aiovlc.client import Client
-from aiovlc.exceptions import AuthError, CommandError, ConnectError, ConnectReadError
+from aiovlc.client import MAX_RESPONSE_SIZE, Client
+from aiovlc.exceptions import (
+    AuthError,
+    CommandError,
+    CommandParseError,
+    ConnectError,
+    ConnectReadError,
+)
 from aiovlc.model.command import Command, NoOutputCommand, StatusOutput
 
 from .conftest import MEDIA_FILE_SECONDS
@@ -894,6 +900,53 @@ async def test_real_vlc_sort(real_vlc: RealVLC, media_file: str) -> None:
             await client.clear()
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("> x.wav", id="prompt_at_start"),
+        pytest.param("a\r\n> b.wav", id="line_break_and_prompt"),
+    ],
+)
+async def test_real_vlc_prompt_at_line_start(
+    real_vlc: RealVLC,
+    media_file: str,
+    name: str,
+) -> None:
+    """Test a file name with the prompt at the start of a line on a real VLC."""
+    other_file = real_vlc.media_dir / name
+    shutil.copy(media_file, other_file)
+    other_file.chmod(0o644)
+    # The add command refuses a line break, so send the name percent-encoded.
+    uri = other_file.as_uri()
+    client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
+    async with client:
+        await client.login()
+        await client.clear()
+        try:
+            await client.add(uri)
+            await _wait_for_title(client, name)
+            info = await client.info()
+            assert any(
+                section.get("filename") == name.replace("\r\n", "\n")
+                for section in info.data.values()
+            )
+            assert (await client.is_playing()).is_playing is True
+        finally:
+            other_file.unlink()
+            await client.clear()
+            await client.stop()
+
+
+async def _wait_for_title(client: Client, name: str) -> None:
+    """Poll the title until it is the file name. Poll for max 5 seconds."""
+    title = name.replace("\r\n", "\n")
+    for _ in range(50):
+        if (await client.get_title()).title == title:
+            return
+        await asyncio.sleep(0.1)
+    pytest.fail(f"The title is not {title!r}")
+
+
 async def test_prompt_in_output(
     fake_server: FakeVLCServer,
     stream_client_logged_in: Client,
@@ -933,6 +986,176 @@ async def test_prompt_in_output(
     assert (await client.get_time()).time == 12
 
     assert fake_server.commands == ["status", "get_length", "info", "get_time"]
+
+
+async def test_prompt_at_line_start_in_output(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test a title and a file name with the prompt at the start of a line.
+
+    The bytes are the ones that VLC 3.0.20 sends for the file "> x.wav", and for
+    a file with "a", a line break and "> b.wav" in its name.
+    """
+    client = stream_client_logged_in
+    fake_server.responses |= {
+        "get_title": b"> x.wav\r\n",
+        "info": (
+            b"+----[ Meta data ]\r\n"
+            b"|\r\n"
+            b"| filename: a\r\n"
+            b"> b.wav\r\n"
+            b"|\r\n"
+            b"+----[ end of stream info ]\r\n"
+        ),
+        "status": (
+            b"( new input: file:///tmp/w/a\r\n"
+            b"> b.wav )\r\n"
+            b"( audio volume: 0 )\r\n"
+            b"( state playing )\r\n"
+        ),
+        "get_time": b"> \r\n> \r\n",
+    }
+
+    assert (await client.get_title()).title == "> x.wav"
+    assert (await client.info()).data == {"data": {"filename": "a\n> b.wav"}}
+    # The status parser does not support a line break in the input location,
+    # but the full response is read.
+    with pytest.raises(CommandParseError, match="Could not get status"):
+        await client.status()
+    with pytest.raises(CommandParseError, match="Could not get time"):
+        await client.get_time()
+    assert (await client.volume()).audio_volume == 0
+    assert client.connected
+    assert fake_server.commands == ["get_title", "info", "status", "get_time", "volume"]
+
+
+@pytest.mark.parametrize(
+    ("title", "splits"),
+    [
+        pytest.param(b"> x.wav", (1,), id="in_prompt"),
+        pytest.param(b"> x.wav", (4,), id="in_line"),
+        pytest.param(b"> x.wav", (8,), id="in_line_break"),
+        pytest.param(b"> x.wav", (9,), id="before_prompt"),
+        pytest.param(b"> x.wav", (10,), id="in_last_prompt"),
+        pytest.param("> \u00e9.wav".encode(), (3,), id="in_character"),
+        pytest.param(b"a\r\n> b.wav", (1, 3, 6, 12), id="many_parts"),
+    ],
+)
+async def test_split_response(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+    title: bytes,
+    splits: tuple[int, ...],
+) -> None:
+    """Test that a response in more than one part is read to its end."""
+    client = stream_client_logged_in
+    fake_server.responses["get_title"] = title + b"\r\n"
+    fake_server.splits["get_title"] = splits
+
+    output = await client.get_title()
+
+    assert output.title == title.decode().replace("\r\n", "\n")
+    assert (await client.volume()).audio_volume == 0
+    assert fake_server.commands == ["get_title", "volume"]
+
+
+async def test_split_response_after_prompt_in_value(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test the limit: a split after a prompt in a value ends the response."""
+    client = stream_client_logged_in
+    fake_server.responses["get_title"] = b"> x.wav\r\n"
+    fake_server.splits["get_title"] = (2,)
+
+    with pytest.raises(CommandParseError, match="Could not get title"):
+        await client.get_title()
+    # The next command gets the rest of the response.
+    with pytest.raises(CommandParseError, match="Could not get volume"):
+        await client.volume()
+
+
+@pytest.mark.parametrize(
+    "splits",
+    [pytest.param((), id="one_part"), pytest.param((1000, 30000), id="parts")],
+)
+async def test_response_size_limit(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+    splits: tuple[int, ...],
+) -> None:
+    """Test that a response is read to the size limit, in parts or not."""
+    client = stream_client_logged_in
+    # The response with the line break and the prompt is at the limit.
+    title = b"x" * (MAX_RESPONSE_SIZE - 4)
+    fake_server.responses["get_title"] = title + b"\r\n"
+    fake_server.splits["get_title"] = splits
+
+    assert (await client.get_title()).title == title.decode()
+    assert client.connected
+
+
+@pytest.mark.parametrize(
+    "splits",
+    [pytest.param((), id="one_part"), pytest.param((1000, 30000), id="parts")],
+)
+async def test_response_too_large(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+    splits: tuple[int, ...],
+) -> None:
+    """Test that a response larger than the size limit closes the client."""
+    client = stream_client_logged_in
+    fake_server.responses["get_title"] = b"x" * (MAX_RESPONSE_SIZE - 3) + b"\r\n"
+    fake_server.splits["get_title"] = splits
+
+    with pytest.raises(ConnectReadError, match="No prompt at the end of") as err:
+        await client.get_title()
+
+    assert err.value.partial_bytes is not None
+    assert len(err.value.partial_bytes) == MAX_RESPONSE_SIZE
+    assert not client.connected
+
+
+async def test_response_in_parts_timeout(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that the timeout is for the full response, not for each part."""
+    client = stream_client_logged_in
+    # Each part comes in less time than the timeout, the full response does not.
+    client.timeout = 0.05
+    fake_server.responses["get_title"] = b"x.wav\r\n"
+    fake_server.splits["get_title"] = (1, 2, 3, 4, 5)
+
+    with pytest.raises(
+        ConnectError,
+        match=r"^Failed to read: timed out after 0\.05 seconds$",
+    ):
+        await client.get_title()
+
+    assert not client.connected
+
+
+async def test_response_connection_closed(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test that a connection closed in a response gives the partial bytes."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.read.side_effect = [b"x.w", b"av\r\n", b""]
+
+    with pytest.raises(ConnectReadError) as err:
+        await client_connected.get_title()
+
+    assert err.value.partial_bytes == b"x.wav\r\n"
+    assert str(err.value) == (
+        "Failed to read: 7 bytes read on a total of undefined expected bytes. "
+        "Partial bytes read: b'x.wav\\r\\n'"
+    )
+    assert not client_connected.connected
+    assert mock_writer.close.called
 
 
 async def test_non_utf8_output(

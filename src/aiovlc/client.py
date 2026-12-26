@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 import contextlib
 import re
 from types import TracebackType
@@ -76,13 +76,13 @@ from .model.command import (
 # ff fb 01 after the password prompt and ff fc 01 before the welcome line.
 # VLC does not escape a 0xFF byte in its output, so the same three bytes in a
 # file name are removed too. A file name with the control byte 0x01 is unusual.
-# The removed bytes are never a space, a ">" or a line break, but a removal at
-# the start of a line, or between a "\r" and a "\n", can put the prompt at the
-# start of a line, with the same result as a value line that starts with the
-# prompt.
 TELNET_COMMAND = re.compile(rb"\xff[\xfb\xfc]\x01")
 TERMINATOR = "\n"
 PROMPT = "> "
+# The largest response that the client reads. A response must end with the
+# prompt before this size, so that a server that never sends the prompt can
+# not fill the memory.
+MAX_RESPONSE_SIZE = 2**16
 # The most bytes that are read of the reply to a command after which VLC
 # closes the connection. The replies of VLC are much shorter.
 CLOSING_REPLY_LIMIT = 1024
@@ -190,6 +190,18 @@ class Client:
         UTF-8 becomes the replacement character U+FFFD, so such a value can not
         be sent back to VLC as it is.
         """
+        separator = read_until.encode("utf-8")
+        read = await self._read_bytes(lambda reader: reader.readuntil(separator))
+        return _decode(read)
+
+    async def _read_bytes(
+        self,
+        read_function: Callable[[asyncio.StreamReader], Awaitable[bytes]],
+    ) -> bytes:
+        """Read bytes with the read function and return them.
+
+        Close the connection if the read fails, times out or is cancelled.
+        """
         reader, writer = self._reader, self._writer
         if reader is None or writer is None:
             raise ConnectError("Client is not connected")
@@ -197,7 +209,7 @@ class Client:
         try:
             try:
                 read = await asyncio.wait_for(
-                    reader.readuntil(read_until.encode("utf-8")),
+                    read_function(reader),
                     timeout=self.timeout,
                 )
             except BaseException:
@@ -211,7 +223,59 @@ class Client:
             raise ConnectError(self._error_message("Failed to read", err)) from err
 
         LOGGER.debug("Bytes read: %s", read)
-        return _decode(read)
+        return read
+
+    async def _read_response(self) -> str:
+        """Read a command response to the prompt at the end of the received data.
+
+        VLC prints file names, URLs and metadata as they are, so a value can
+        contain the prompt at the start of a line. No sequence of bytes can show
+        the end of a response. But the client sends one command at a time, and
+        VLC sends nothing after the prompt until the next command. Thus the
+        response is complete when the data that was received is the prompt
+        alone, or ends with a line break and the prompt.
+
+        The limit: if the network splits a response exactly after a prompt at
+        the start of a line in a value, the response ends early, and the next
+        commands get the wrong responses. VLC sends a response in one write, so
+        this needs a split at one exact byte of a long response.
+        """
+        data = b""
+
+        async def read_available(reader: asyncio.StreamReader) -> bytes:
+            """Read the bytes that are available, at least one byte.
+
+            Read at most to the size limit, so that the limit does not depend
+            on how the network splits the response.
+            """
+            if not (read := await reader.read(MAX_RESPONSE_SIZE - len(data))):
+                raise asyncio.IncompleteReadError(data, None)
+            return read
+
+        prompt = PROMPT.encode("utf-8")
+        line_break_prompt = b"\r\n" + prompt
+        try:
+            # One timeout for the full response, also when it comes in parts.
+            async with asyncio.timeout(self.timeout):
+                while True:
+                    data += await self._read_bytes(read_available)
+                    # Remove the telnet commands before the test,
+                    # because they can be between the line break and the prompt.
+                    response = TELNET_COMMAND.sub(b"", data)
+                    if response == prompt or response.endswith(line_break_prompt):
+                        # Decode the full response, because a part can end
+                        # in the middle of a character.
+                        return response.decode("utf-8", errors="replace")
+                    if len(data) >= MAX_RESPONSE_SIZE:
+                        raise ConnectReadError(
+                            asyncio.LimitOverrunError(
+                                f"No prompt at the end of {len(data)} bytes",
+                                len(data),
+                            ),
+                            data,
+                        )
+        except TimeoutError as err:
+            raise ConnectError(self._error_message("Failed to read", err)) from err
 
     async def _read_to_end(self, reader: asyncio.StreamReader) -> str:
         """Return the decoded data up to the end of the stream.
@@ -258,12 +322,8 @@ class Client:
     async def _send_command(self, command: str, *, log_command: bool = True) -> str:
         """Send one command and return the full response, with the prompt.
 
-        VLC prints file names, URLs and metadata as they are, so the output can
-        contain the prompt. The response is complete when it is the prompt
-        alone, or when it ends with a line break and the prompt. This assumes
-        that no output line starts with the prompt. A value line that starts
-        with the prompt would end the response early, and the next commands
-        would then get the wrong responses.
+        The response is read to the prompt at the end of the received data,
+        see _read_response.
 
         Close the connection if the command fails before the response is read,
         because the rest of the response would stay in the stream.
@@ -286,9 +346,7 @@ class Client:
                 LOGGER.debug("Sending command: %s", command.strip())
             try:
                 await self.write(command)
-                response = await self.read(PROMPT)
-                while response != PROMPT and not response.endswith("\r\n" + PROMPT):
-                    response += await self.read(PROMPT)
+                response = await self._read_response()
             except BaseException:
                 self._close(writer)
                 raise
@@ -585,11 +643,11 @@ class Client:
         return await Volume().send(self)
 
 
-def _decode(data: bytes) -> str:
-    """Return the data without the telnet echo option commands, decoded.
+def _decode(read: bytes) -> str:
+    """Remove the telnet commands and decode the bytes.
 
     VLC prints file names and metadata as they are, so the output can
     contain bytes that are not UTF-8, also a lone 0xFF byte.
     Remove only full telnet commands and replace the invalid bytes.
     """
-    return TELNET_COMMAND.sub(b"", data).decode("utf-8", errors="replace")
+    return TELNET_COMMAND.sub(b"", read).decode("utf-8", errors="replace")
