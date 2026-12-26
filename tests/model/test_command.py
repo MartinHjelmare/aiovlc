@@ -237,7 +237,7 @@ async def test_info_command(
     assert output
     assert output.data == {
         0: {
-            "Bits per sample": 32,
+            "Bits per sample": "32",
             "Channels": "Stereo",
             "Codec": "MPEG Audio layer 1/2 (mpga)",
             "Sample rate": "44100 Hz",
@@ -293,7 +293,7 @@ async def test_info_command(
             {
                 "data": {
                     "description": "para one\n\npara two",
-                    "track_number": 3,
+                    "track_number": "3",
                 },
             },
             id="value_line_break_with_empty_line",
@@ -322,7 +322,7 @@ async def test_info_command(
                 b"| q: 1\r\n"
                 b"> "
             ),
-            {"data": {"url": "http://x/a", "q": 1}},
+            {"data": {"url": "http://x/a", "q": "1"}},
             id="same_section_name_twice",
         ),
         pytest.param(
@@ -339,10 +339,37 @@ async def test_info_command(
                 "data": {
                     "description": "first line\nsecond line",
                     "title": "2024\npart two",
-                    "track_number": 3,
+                    "track_number": "3",
                 },
             },
             id="value_with_line_break",
+        ),
+        pytest.param(
+            (
+                b"+----[ Meta data ]\r\n"
+                b"| title: 007\r\n"
+                b"| album: 0\r\n"
+                b"| artist: 1_000\r\n"
+                b"| genre: 1e3\r\n"
+                b"| track_number: nan\r\n"
+                b"| date: infinity\r\n"
+                b"| track_total:  12 \r\n"
+                b"| rating: 1.5\r\n"
+                b"> "
+            ),
+            {
+                "data": {
+                    "title": "007",
+                    "album": "0",
+                    "artist": "1_000",
+                    "genre": "1e3",
+                    "track_number": "nan",
+                    "date": "infinity",
+                    "track_total": "12",
+                    "rating": "1.5",
+                },
+            },
+            id="number_like_values",
         ),
         pytest.param(
             (
@@ -364,7 +391,7 @@ async def test_info_command_unusual_output(
     transport: AsyncMock,
     client_connected: Client,
     read: bytes,
-    data: dict[str | int, dict[str, str | int | float]],
+    data: dict[str | int, dict[str, str]],
 ) -> None:
     """Test the info command with unusual output."""
     mock_reader, mock_writer = transport.return_value
