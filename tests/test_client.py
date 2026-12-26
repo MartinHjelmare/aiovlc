@@ -373,6 +373,58 @@ async def test_commands_playing(
     }
 
 
+@pytest.mark.parametrize(
+    ("method", "args", "command"),
+    [
+        ("chapter", (), "chapter"),
+        ("set_chapter", (1,), "chapter 1"),
+        ("chapter_next", (), "chapter_n"),
+        ("chapter_prev", (), "chapter_p"),
+        ("title", (), "title"),
+        ("set_title", (1,), "title 1"),
+        ("title_next", (), "title_n"),
+        ("title_prev", (), "title_p"),
+    ],
+)
+async def test_chapter_title_commands_stopped(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+    method: str,
+    args: tuple[int, ...],
+    command: str,
+) -> None:
+    """Test that the chapter and title commands fail when nothing plays."""
+    client = stream_client_logged_in
+
+    with pytest.raises(CommandError, match=rf"^Error in `{command}' lua/intf/cli"):
+        await getattr(client, method)(*args)
+
+    # The connection can be used after the error.
+    assert (await client.status()).state == "stopped"
+    assert fake_server.commands == [command, "status"]
+
+
+async def test_chapter_title_commands_playing(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test the chapter and title commands when a file with chapters plays."""
+    client = stream_client_logged_in
+    fake_server.responses |= {
+        "chapter": b"2\r\n",
+        "chapter 1": b"",
+        "chapter_n": b"",
+        "title": b"0\r\n",
+    }
+
+    assert (await client.chapter()).chapter == 2
+    await client.chapter_next()
+    await client.set_chapter(1)
+    assert (await client.title()).title == 0
+
+    assert fake_server.commands == ["chapter", "chapter_n", "chapter 1", "title"]
+
+
 async def test_command_without_output(
     fake_server: FakeVLCServer,
     stream_client_logged_in: Client,
@@ -505,6 +557,22 @@ async def test_real_vlc_playing(real_vlc: RealVLC, media_file: str) -> None:
             assert (await client.is_playing()).is_playing is True
             assert (await client.get_title()).title == Path(media_file).name
             assert await client.stats() is not None
+            # The media file has no titles and no chapters, but VLC stores
+            # the index that the commands set.
+            assert (await client.title()).title == 0
+            assert (await client.chapter()).chapter == 0
+            await client.title_next()
+            assert (await client.title()).title == 1
+            await client.title_prev()
+            assert (await client.title()).title == 0
+            await client.chapter_next()
+            assert (await client.chapter()).chapter == 1
+            await client.chapter_prev()
+            assert (await client.chapter()).chapter == 0
+            await client.set_title(2)
+            assert (await client.title()).title == 2
+            await client.set_chapter(2)
+            assert (await client.chapter()).chapter == 2
 
             await client.pause()
             await _wait_for_state(client, "paused")

@@ -23,6 +23,18 @@ DEFAULT_RESPONSES = {
         b"Error in `add' lua/intf/cli.lua:185: bad argument #1 to 'gmatch' "
         b"(string expected, got nil)\r\n"
     ),
+    "chapter": (
+        b"Error in `chapter' lua/intf/cli.lua:462: bad argument #1 to 'get' "
+        b"(vlc_object expected, got nil)\r\n"
+    ),
+    "chapter_n": (
+        b"Error in `chapter_n' lua/intf/cli.lua:470: bad argument #1 to 'get' "
+        b"(vlc_object expected, got nil)\r\n"
+    ),
+    "chapter_p": (
+        b"Error in `chapter_p' lua/intf/cli.lua:470: bad argument #1 to 'get' "
+        b"(vlc_object expected, got nil)\r\n"
+    ),
     "clear": b"",
     "enqueue": (
         b"Error in `enqueue' lua/intf/cli.lua:185: bad argument #1 to 'gmatch' "
@@ -60,6 +72,18 @@ DEFAULT_RESPONSES = {
     "stats": b"",
     "status": b"( audio volume: 0 )\r\n( state stopped )\r\n",
     "stop": b"",
+    "title": (
+        b"Error in `title' lua/intf/cli.lua:462: bad argument #1 to 'get' "
+        b"(vlc_object expected, got nil)\r\n"
+    ),
+    "title_n": (
+        b"Error in `title_n' lua/intf/cli.lua:470: bad argument #1 to 'get' "
+        b"(vlc_object expected, got nil)\r\n"
+    ),
+    "title_p": (
+        b"Error in `title_p' lua/intf/cli.lua:470: bad argument #1 to 'get' "
+        b"(vlc_object expected, got nil)\r\n"
+    ),
     "volume": b"0\r\n",
     # The dummy audio output of the tests gives these volumes.
     "voldown": b"( audio volume: 0 )\r\n",
@@ -73,7 +97,17 @@ VOLUME_MAX = 512
 VOLUME_STEP_COMMANDS = ("volup", "voldown")
 
 # The responses to command lines with an argument that have other output.
+# VLC gives the error of "title 1" and "chapter 1" for each argument when
+# nothing plays, but the fake server only for these lines.
 ARGUMENT_RESPONSES = {
+    "chapter 1": (
+        b"Error in `chapter 1' lua/intf/cli.lua:460: bad argument #1 to 'set' "
+        b"(vlc_object expected, got nil)\r\n"
+    ),
+    "title 1": (
+        b"Error in `title 1' lua/intf/cli.lua:460: bad argument #1 to 'set' "
+        b"(vlc_object expected, got nil)\r\n"
+    ),
     "volup x": (
         b"Error in `volup x' lua/intf/cli.lua:442: bad argument #1 to 'foo' "
         b"(number expected, got string)\r\n"

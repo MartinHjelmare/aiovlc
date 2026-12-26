@@ -63,6 +63,143 @@ async def test_add_command_error(
     assert mock_reader.readuntil.call_count == 0
 
 
+@pytest.mark.parametrize("name", ["chapter", "title"])
+@pytest.mark.parametrize(
+    ("read", "index"),
+    [(b"0\r\n> ", 0), (b"2\r\n> ", 2), (b"-1\r\n> ", -1)],
+)
+async def test_chapter_title_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["chapter", "title"],
+    read: bytes,
+    index: int,
+) -> None:
+    """Test the chapter and title commands, which get the index."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    output = await getattr(client_connected, name)()
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(f"{name}\n".encode())
+    assert mock_reader.readuntil.call_count == 1
+    assert getattr(output, name) == index
+
+
+@pytest.mark.parametrize("name", ["chapter", "title"])
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(b"> ", id="missing_line"),
+        pytest.param(b"\r\n> ", id="empty_line"),
+        pytest.param(b"one\r\n> ", id="bad_value"),
+        pytest.param(b"1\r\n1\r\n> ", id="extra_line"),
+    ],
+)
+async def test_chapter_title_command_parse_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["chapter", "title"],
+    read: bytes,
+) -> None:
+    """Test the chapter and title commands with output that is not an index."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    with pytest.raises(CommandParseError) as err:
+        await getattr(client_connected, name)()
+
+    assert str(err.value) == f"Could not get {name}."
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(f"{name}\n".encode())
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize("name", ["chapter", "title"])
+@pytest.mark.parametrize(
+    ("index", "command_index"),
+    [(0, "0"), (3, "3"), ("4", "4"), (2**31 - 1, "2147483647")],
+)
+async def test_set_chapter_title_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["chapter", "title"],
+    index: Any,
+    command_index: str,
+) -> None:
+    """Test the set chapter and set title commands."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await getattr(client_connected, f"set_{name}")(index)
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(f"{name} {command_index}\n".encode())
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize("name", ["chapter", "title"])
+@pytest.mark.parametrize(
+    ("index", "error_message"),
+    [
+        ("1\nshutdown", "Invalid {name} parameter: '1\\nshutdown'"),
+        ("abc", "Invalid {name} parameter: 'abc'"),
+        (None, "Invalid {name} parameter: None"),
+        (float("inf"), "Invalid {name} parameter: inf"),
+        (-1, "Parameter {name} not in range(0, 2147483648)"),
+        (2**31, "Parameter {name} not in range(0, 2147483648)"),
+        pytest.param(
+            10**5000,
+            "Parameter {name} not in range(0, 2147483648)",
+            id="too_many_digits",
+        ),
+    ],
+)
+async def test_set_chapter_title_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["chapter", "title"],
+    index: Any,
+    error_message: str,
+) -> None:
+    """Test the set chapter and set title command errors."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await getattr(client_connected, f"set_{name}")(index)
+
+    assert str(err.value) == error_message.format(name=name)
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.write.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("method", "command"),
+    [
+        ("chapter_next", "chapter_n"),
+        ("chapter_prev", "chapter_p"),
+        ("title_next", "title_n"),
+        ("title_prev", "title_p"),
+    ],
+)
+async def test_chapter_title_change_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    method: str,
+    command: str,
+) -> None:
+    """Test the commands that go to the next or previous chapter or title."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await getattr(client_connected, method)()
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(f"{command}\n".encode())
+    assert mock_reader.readuntil.call_count == 1
+
+
 async def test_clear_command(
     transport: AsyncMock,
     client_connected: Client,

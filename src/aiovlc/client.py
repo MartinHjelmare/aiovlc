@@ -14,6 +14,10 @@ from .exceptions import ConnectError, ConnectReadError
 from .model.command import (
     Add,
     ChangeVolume,
+    Chapter,
+    ChapterNext,
+    ChapterOutput,
+    ChapterPrev,
     Clear,
     Enqueue,
     Faster,
@@ -43,7 +47,9 @@ from .model.command import (
     Seek,
     SeekPercent,
     SeekRelative,
+    SetChapter,
     SetRate,
+    SetTitle,
     SetVolume,
     Slower,
     Sort,
@@ -53,6 +59,10 @@ from .model.command import (
     Status,
     StatusOutput,
     Stop,
+    Title,
+    TitleNext,
+    TitleOutput,
+    TitlePrev,
     Volume,
     VolumeDown,
     VolumeOutput,
@@ -277,6 +287,29 @@ class Client:
         """
         await Add(playlist_item, options).send(self)
 
+    async def chapter(self) -> ChapterOutput:
+        """Send the chapter command to get the current chapter.
+
+        The value is the chapter that VLC stored last. After a set, a next or
+        a previous chapter, it can be a chapter that does not exist or a negative value.
+        Raise CommandError when nothing plays.
+        """
+        return await Chapter().send(self)
+
+    async def chapter_next(self) -> None:
+        """Send the chapter_n command to go to the next chapter.
+
+        Raise CommandError when nothing plays.
+        """
+        await ChapterNext().send(self)
+
+    async def chapter_prev(self) -> None:
+        """Send the chapter_p command to go to the previous chapter.
+
+        Raise CommandError when nothing plays.
+        """
+        await ChapterPrev().send(self)
+
     async def clear(self) -> None:
         """Send the clear command."""
         await Clear().send(self)
@@ -391,9 +424,25 @@ class Client:
         """Send the voldown command and return the new volume."""
         return await VolumeDown(steps).send(self)
 
+    async def set_chapter(self, chapter: int) -> None:
+        """Send the chapter command with a parameter to set the chapter.
+
+        Raise CommandError when nothing plays. VLC gives no error for a
+        chapter that does not exist.
+        """
+        await SetChapter(chapter).send(self)
+
     async def set_rate(self, rate: float) -> None:
         """Send the rate command to set the playback rate."""
         await SetRate(rate).send(self)
+
+    async def set_title(self, title: int) -> None:
+        """Send the title command with a parameter to set the title.
+
+        Raise CommandError when nothing plays. VLC gives no error for a
+        title that does not exist.
+        """
+        await SetTitle(title).send(self)
 
     async def set_volume(self, volume: int) -> None:
         """Send the volume command with a parameter to set volume."""
@@ -418,6 +467,30 @@ class Client:
     async def stop(self) -> None:
         """Send the stop command."""
         await Stop().send(self)
+
+    async def title(self) -> TitleOutput:
+        """Send the title command to get the current title.
+
+        A title is a part of a disc, for example a DVD. Use get_title for the
+        title in the metadata. The value is the title that VLC stored last.
+        After a set, a next or a previous title, it can be a title that does
+        not exist or a negative value. Raise CommandError when nothing plays.
+        """
+        return await Title().send(self)
+
+    async def title_next(self) -> None:
+        """Send the title_n command to go to the next title.
+
+        Raise CommandError when nothing plays.
+        """
+        await TitleNext().send(self)
+
+    async def title_prev(self) -> None:
+        """Send the title_p command to go to the previous title.
+
+        Raise CommandError when nothing plays.
+        """
+        await TitlePrev().send(self)
 
     async def volume(self) -> VolumeOutput:
         """Send the volume command."""

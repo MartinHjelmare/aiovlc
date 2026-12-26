@@ -205,6 +205,92 @@ class Add(PlaylistItemCommand):
     prefix = "add"
 
 
+def _parse_index_output(output: list[str], name: str) -> int:
+    """Parse output with one line that is an integer index.
+
+    Unlike _parse_integer_output, empty output is an error, because VLC
+    always gives the index while something plays.
+    """
+    match output:
+        case [value_string]:
+            try:
+                return int(value_string)
+            except ValueError as err:
+                raise CommandParseError(f"Could not get {name}.") from err
+    raise CommandParseError(f"Could not get {name}.")
+
+
+# VLC keeps a title or chapter index in 32 bits.
+MAX_INDEX = 2**31 - 1
+
+
+def _check_index(name: str, value: int) -> int:
+    """Convert an index parameter to an integer from 0 to MAX_INDEX."""
+    try:
+        index = int(value)
+    except (OverflowError, TypeError, ValueError) as err:
+        raise CommandParameterError(f"Invalid {name} parameter: {value!r}") from err
+    if not 0 <= index <= MAX_INDEX:
+        raise CommandParameterError(
+            f"Parameter {name} not in range(0, {MAX_INDEX + 1})",
+        )
+    return index
+
+
+@dataclass
+class ChapterOutput(CommandOutput):
+    """Represent the chapter command output."""
+
+    chapter: int
+
+
+@dataclass
+class Chapter(Command[ChapterOutput]):
+    """Represent the chapter command, which gets the current chapter.
+
+    The value is the chapter that VLC stored last. After a set, a next or a
+    previous chapter, it can be a chapter that does not exist or a negative value.
+
+    VLC gives an error when nothing plays.
+    """
+
+    prefix = "chapter"
+
+    def parse_output(self, output: list[str]) -> ChapterOutput:
+        """Parse command output."""
+        return ChapterOutput(chapter=_parse_index_output(output, "chapter"))
+
+
+@dataclass
+class SetChapter(NoOutputCommand):
+    """Represent the chapter command with a parameter to set the chapter.
+
+    VLC gives no error for a chapter that does not exist.
+    """
+
+    prefix = "chapter"
+    chapter: int
+
+    def build_command(self) -> str:
+        """Return the full command string."""
+        chapter = _check_index("chapter", self.chapter)
+        return f"{self.prefix} {chapter}\n"
+
+
+@dataclass
+class ChapterNext(NoOutputCommand):
+    """Represent the chapter_n command, which goes to the next chapter."""
+
+    prefix = "chapter_n"
+
+
+@dataclass
+class ChapterPrev(NoOutputCommand):
+    """Represent the chapter_p command, which goes to the previous chapter."""
+
+    prefix = "chapter_p"
+
+
 @dataclass
 class Clear(NoOutputCommand):
     """Represent the clear command."""
@@ -813,6 +899,62 @@ class Stop(NoOutputCommand):
     """Represent the stop command."""
 
     prefix = "stop"
+
+
+@dataclass
+class TitleOutput(CommandOutput):
+    """Represent the title command output."""
+
+    title: int
+
+
+@dataclass
+class Title(Command[TitleOutput]):
+    """Represent the title command, which gets the current title.
+
+    The value is the title that VLC stored last. After a set, a next or a
+    previous title, it can be a title that does not exist or a negative value.
+
+    A title is a part of a disc, for example a DVD. This is not the
+    title in the metadata, which the get_title command gives.
+    VLC gives an error when nothing plays.
+    """
+
+    prefix = "title"
+
+    def parse_output(self, output: list[str]) -> TitleOutput:
+        """Parse command output."""
+        return TitleOutput(title=_parse_index_output(output, "title"))
+
+
+@dataclass
+class SetTitle(NoOutputCommand):
+    """Represent the title command with a parameter to set the title.
+
+    VLC gives no error for a title that does not exist.
+    """
+
+    prefix = "title"
+    title: int
+
+    def build_command(self) -> str:
+        """Return the full command string."""
+        title = _check_index("title", self.title)
+        return f"{self.prefix} {title}\n"
+
+
+@dataclass
+class TitleNext(NoOutputCommand):
+    """Represent the title_n command, which goes to the next title."""
+
+    prefix = "title_n"
+
+
+@dataclass
+class TitlePrev(NoOutputCommand):
+    """Represent the title_p command, which goes to the previous title."""
+
+    prefix = "title_p"
 
 
 @dataclass
