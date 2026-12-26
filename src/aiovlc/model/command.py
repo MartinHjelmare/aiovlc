@@ -1317,6 +1317,10 @@ class Stats(Command[StatsOutput | None]):
         return StatsOutput(**values)
 
 
+_STATUS_INPUT_PREFIX = "( new input: "
+_STATUS_INPUT_SUFFIX = " )"
+
+
 @dataclass
 class StatusOutput(CommandOutput):
     """Represent the status command output."""
@@ -1333,16 +1337,32 @@ class Status(Command[StatusOutput]):
     prefix = "status"
 
     def parse_output(self, output: list[str]) -> StatusOutput:
-        """Parse command output."""
-        input_loc: str | None = None
-        if len(output) == 3:
-            input_loc_item = output.pop(0)
-            input_loc = "%20".join(input_loc_item.split(" ")[3:-1])
-        if len(output) != 2:
+        """Parse command output.
+
+        VLC writes the input location first, if there is an input, then the
+        audio volume and the state. The location is the URI without
+        percent-encoding, so a line break in a file name splits it over more
+        lines. The last two lines are the audio volume and the state, and the
+        lines before them are the input location. Only the spaces in the
+        location are encoded, as %20. A line break stays as it is.
+        """
+        if len(output) < 2:
             raise CommandParseError("Could not get status.")
+        *input_lines, audio_volume_line, state_line = output
+        input_loc: str | None = None
+        if input_lines:
+            input_item = "\r\n".join(input_lines)
+            if not (
+                input_item.startswith(_STATUS_INPUT_PREFIX)
+                and input_item.endswith(_STATUS_INPUT_SUFFIX)
+            ):
+                raise CommandParseError("Could not get status.")
+            input_loc = input_item[
+                len(_STATUS_INPUT_PREFIX) : -len(_STATUS_INPUT_SUFFIX)
+            ].replace(" ", "%20")
         try:
-            audio_volume = _parse_audio_volume_line(output[0])
-            state = output[1].split(" ")[2]
+            audio_volume = _parse_audio_volume_line(audio_volume_line)
+            state = state_line.split(" ")[2]
         except (IndexError, OverflowError, ValueError) as err:
             raise CommandParseError("Could not get status.") from err
         return StatusOutput(audio_volume=audio_volume, state=state, input_loc=input_loc)

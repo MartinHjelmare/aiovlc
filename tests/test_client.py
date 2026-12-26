@@ -801,6 +801,33 @@ async def test_real_vlc_playing(real_vlc: RealVLC, media_file: str) -> None:
             await client.stop()
 
 
+async def test_real_vlc_status_line_break(real_vlc: RealVLC, media_file: str) -> None:
+    """Test the status of a real VLC that plays a file with a line break in its name.
+
+    VLC writes the file name of the input location without percent-encoding,
+    so the line break splits the location over two lines.
+    """
+    line_break_file = real_vlc.media_dir / "line\r\nbreak.wav"
+    shutil.copy(media_file, line_break_file)
+    line_break_file.chmod(0o644)
+    client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
+    async with client:
+        await client.login()
+        await client.clear()
+        try:
+            # A parameter can not have a line break, so add the file by its URI.
+            await client.add(line_break_file.as_uri())
+            status = await _wait_for_state(client, "playing")
+
+            assert status.input_loc is not None
+            assert unquote(status.input_loc) == unquote(line_break_file.as_uri())
+            assert client.connected
+        finally:
+            line_break_file.unlink()
+            await client.clear()
+            await client.stop()
+
+
 async def _wait_for_time(client: Client, check: Callable[[int], bool]) -> int:
     """Poll the time until the check is true. Poll for max 5 seconds."""
     for _ in range(50):
@@ -1167,10 +1194,7 @@ async def test_prompt_at_line_start_in_output(
 
     assert (await client.get_title()).title == "> x.wav"
     assert (await client.info()).data == {"data": {"filename": "a\n> b.wav"}}
-    # The status parser does not support a line break in the input location,
-    # but the full response is read.
-    with pytest.raises(CommandParseError, match="Could not get status"):
-        await client.status()
+    assert (await client.status()).input_loc == "file:///tmp/w/a\r\n>%20b.wav"
     with pytest.raises(CommandParseError, match="Could not get time"):
         await client.get_time()
     assert (await client.volume()).audio_volume == 0

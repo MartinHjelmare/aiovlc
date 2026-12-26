@@ -1801,6 +1801,47 @@ async def test_sort_command_error(
             "playing",
             "file:///home/felix/Musik/Madonna%20-%20Jump.ogg",
         ),
+        pytest.param(
+            b"( new input:  )\r\n( audio volume: 0 )\r\n( state stopped )\r\n> ",
+            0,
+            "stopped",
+            "",
+            id="empty_input",
+        ),
+        pytest.param(
+            (
+                b"( new input: file:///music/a ) b.ogg )\r\n"
+                b"( audio volume: 256 )\r\n( state playing )\r\n> "
+            ),
+            256,
+            "playing",
+            "file:///music/a%20)%20b.ogg",
+            id="suffix_in_input",
+        ),
+        pytest.param(
+            (
+                b"( new input: file:///music/line\r\nbreak.ogg )\r\n"
+                b"( audio volume: 256 )\r\n( state playing )\r\n> "
+            ),
+            256,
+            "playing",
+            "file:///music/line\r\nbreak.ogg",
+            id="line_break_in_input",
+        ),
+        pytest.param(
+            (
+                b"( new input: file:///music/a\r\n\r\n> b c\r\n"
+                b"( audio volume: 1 )\r\n( state paused ).ogg )\r\n"
+                b"( audio volume: 256 )\r\n( state playing )\r\n> "
+            ),
+            256,
+            "playing",
+            (
+                "file:///music/a\r\n\r\n>%20b%20c\r\n"
+                "(%20audio%20volume:%201%20)\r\n(%20state%20paused%20).ogg"
+            ),
+            id="status_lines_in_input",
+        ),
     ],
 )
 async def test_status_command(
@@ -1840,6 +1881,17 @@ async def test_status_command(
         pytest.param(b"( audio volume: 0 )\r\n( state\r\n> ", id="short_state"),
         pytest.param(b"( audio )\r\n( state stopped )\r\n> ", id="short_volume"),
         pytest.param(b"( state stopped )\r\n> ", id="missing_line"),
+        pytest.param(
+            b"other\r\n( audio volume: 0 )\r\n( state stopped )\r\n> ",
+            id="input_without_prefix",
+        ),
+        pytest.param(
+            (
+                b"( new input: file:///a.ogg\r\n"
+                b"( audio volume: 0 )\r\n( state stopped )\r\n> "
+            ),
+            id="input_without_suffix",
+        ),
     ],
 )
 async def test_status_command_error(
