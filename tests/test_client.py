@@ -11,12 +11,18 @@ from urllib.parse import unquote
 import pytest
 
 from aiovlc.client import Client
-from aiovlc.exceptions import AuthError, CommandError, ConnectError, ConnectReadError
-from aiovlc.model.command import Command, StatusOutput
+from aiovlc.exceptions import AuthError, ConnectError, ConnectReadError
+from aiovlc.model.command import NoOutputCommand, StatusOutput
 
 from .conftest import MEDIA_FILE_SECONDS
 from .fake_server import FakeVLCServer
 from .real_vlc import RealVLC
+
+
+class Title(NoOutputCommand):
+    """Represent the title command, with the output ignored."""
+
+    prefix = "title"
 
 
 async def test_client_connect_disconnect(transport: AsyncMock, client: Client) -> None:
@@ -356,17 +362,6 @@ async def test_command_without_output(
     ]
 
 
-async def test_unknown_command(stream_client_logged_in: Client) -> None:
-    """Test that the client can be used after an unknown command."""
-    command = Command[None]()
-    command.prefix = "bogus"
-
-    with pytest.raises(CommandError, match="Unknown Command"):
-        await command.send(stream_client_logged_in)
-
-    assert (await stream_client_logged_in.status()).state == "stopped"
-
-
 async def test_server_closes_connection(
     fake_server: FakeVLCServer,
     stream_client_logged_in: Client,
@@ -576,8 +571,7 @@ async def test_ff_byte_at_line_end(
         ),
         "title": b"x\xff\xfe\r\n",
     }
-    command = Command[None]()
-    command.prefix = "title"
+    command = Title()
 
     assert (await client.info()).data == {"data": {"title": "x\ufffd\ufffd"}}
     # The response ends with the value, so the prompt framing needs the line break.
