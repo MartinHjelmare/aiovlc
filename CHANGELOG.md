@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.17.5 (2026-12-26)
+
+### Bug Fixes
+
+- Get the stream in step again if data came before a command
+  ([#438](https://github.com/MartinHjelmare/aiovlc/pull/438),
+  [`3474eef`](https://github.com/MartinHjelmare/aiovlc/commit/3474eef82b2b4ff104a9e36c565093905cc66e78))
+
+
 ## v0.17.4 (2026-12-26)
 
 ### Bug Fixes
