@@ -207,14 +207,13 @@ class Client:
             self._reader = self._writer = None
             self._logged_in = False
 
-    def _set_logged_in(self, writer: asyncio.StreamWriter | None) -> None:
-        """Set the connection of the writer as logged in.
+    def _set_logged_in(self) -> None:
+        """Set the current connection as logged in.
 
-        Do nothing if the connection is not the current connection, because
-        connect could have made a new connection during the login.
+        The login calls this after it has checked that connect or disconnect
+        did not replace or close its connection during the login.
         """
-        if writer is not None and self._writer is writer:
-            self._logged_in = True
+        self._logged_in = True
 
     def _error_message(self, action: str, err: OSError) -> str:
         """Return the message for an error of an action.

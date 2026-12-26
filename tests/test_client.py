@@ -415,6 +415,46 @@ async def test_logged_in(
     assert not client.logged_in
 
 
+async def test_login_connection_replaced(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that connect during a login stops the login on the old connection."""
+    client = stream_client
+    await client.connect()
+    read = client.read
+    reconnect = True
+
+    async def read_and_reconnect(read_until: str = "\n") -> str:
+        """Read, and connect again after the first password prompt."""
+        nonlocal reconnect
+        line = await read(read_until)
+        if reconnect and read_until == "Password: ":
+            reconnect = False
+            await client.connect()
+            await fake_server.wait_for(lambda: fake_server.open_connections == 1)
+        return line
+
+    monkeypatch.setattr(client, "read", read_and_reconnect)
+
+    with pytest.raises(ConnectError) as err:
+        await client.login()
+
+    assert str(err.value) == (
+        "Client connection was closed or replaced during the login"
+    )
+    assert client.connected
+    assert not client.logged_in
+    monkeypatch.undo()
+    output = await client.login()
+
+    assert output.response == "Welcome, Master"
+    assert (await client.status()).state == "stopped"
+    assert fake_server.password_lines == 1
+    assert fake_server.commands == ["status"]
+
+
 async def test_login_concurrent_with_command(
     fake_server: FakeVLCServer,
     stream_client: Client,
@@ -1914,6 +1954,73 @@ async def test_command_waiting_during_connect(
     assert (await client.login()).response == "Welcome, Master"
     assert (await client.volume()).audio_volume == 0
     assert fake_server.commands == ["volume"]
+
+
+async def test_login_waiting_during_connect(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that a login waiting during connect does not log in a new connection."""
+    client = stream_client
+    await client.connect()
+
+    async with client.command_lock:
+        login_task = asyncio.create_task(client.login())
+        await asyncio.sleep(0)
+        await client.connect()
+        await fake_server.wait_for(lambda: fake_server.open_connections == 1)
+
+    with pytest.raises(
+        ConnectError,
+        match=r"^Client connection was replaced while the login waited$",
+    ):
+        await login_task
+
+    assert client.connected
+    assert not client.logged_in
+    assert (await client.login()).response == "Welcome, Master"
+    assert (await client.volume()).audio_volume == 0
+    assert fake_server.password_lines == 1
+    assert fake_server.commands == ["volume"]
+
+
+async def test_login_not_connected_while_lock_held(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that a login on a client with no connection does not run later."""
+    client = stream_client
+
+    async with client.command_lock:
+        login_task = asyncio.create_task(client.login())
+        await asyncio.sleep(0)
+        await client.connect()
+
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await login_task
+
+    assert (await client.login()).response == "Welcome, Master"
+    assert fake_server.password_lines == 1
+
+
+async def test_login_disconnect_while_waiting(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that a login waiting during disconnect raises and sends nothing."""
+    client = stream_client
+    await client.connect()
+
+    async with client.command_lock:
+        login_task = asyncio.create_task(client.login())
+        await asyncio.sleep(0)
+        await client.disconnect()
+
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await login_task
+
+    assert not client.connected
+    assert fake_server.password_lines == 0
 
 
 async def test_command_not_connected_while_lock_held(
