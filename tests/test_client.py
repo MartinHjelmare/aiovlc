@@ -487,6 +487,32 @@ async def test_command_parameters(
     ]
 
 
+async def test_hotkey(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test the hotkey command and the unknown hotkey error."""
+    client = stream_client_logged_in
+
+    await client.hotkey("vol-up")
+    with pytest.raises(CommandError) as err:
+        await client.hotkey("foo")
+
+    assert str(err.value) == "Unknown hotkey 'foo'"
+    assert fake_server.commands == ["hotkey vol-up", "hotkey foo"]
+
+
+async def test_hotkey_quit(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test an action that stops VLC before it sends the response."""
+    fake_server.close_on.add("hotkey")
+
+    with pytest.raises(ConnectReadError):
+        await stream_client_logged_in.hotkey("quit")
+
+
 async def test_server_closes_connection(
     fake_server: FakeVLCServer,
     stream_client_logged_in: Client,
@@ -675,6 +701,18 @@ async def test_real_vlc_rate_and_frame(real_vlc: RealVLC, media_file: str) -> No
             await client.normal()
             await client.clear()
             await client.stop()
+
+
+async def test_real_vlc_hotkey(real_vlc: RealVLC) -> None:
+    """Test the hotkey command against a real VLC."""
+    client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
+    async with client:
+        await client.login()
+        # The volume actions have no effect with the dummy audio output.
+        await client.hotkey("vol-up")
+        await client.hotkey("key-vol-down")
+        with pytest.raises(CommandError, match=r"^Unknown hotkey 'foo'$"):
+            await client.hotkey("foo")
 
 
 async def test_real_vlc_sort(real_vlc: RealVLC, media_file: str) -> None:

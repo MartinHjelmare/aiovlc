@@ -51,6 +51,7 @@ DEFAULT_RESPONSES = {
     "get_length": b"\r\n",
     "get_time": b"\r\n",
     "get_title": b"\r\n",
+    "hotkey": b"Please specify a hotkey (ie key-quit or quit)\r\n",
     "info": b"",
     "is_playing": b"0\r\n",
     "loop": b"",
@@ -106,6 +107,8 @@ ARGUMENT_RESPONSES = {
         b"Error in `chapter 1' lua/intf/cli.lua:460: bad argument #1 to 'set' "
         b"(vlc_object expected, got nil)\r\n"
     ),
+    # VLC gives this error for each name that is not an action name.
+    "hotkey foo": b"Unknown hotkey 'foo'\r\n",
     "title 1": (
         b"Error in `title 1' lua/intf/cli.lua:460: bad argument #1 to 'set' "
         b"(vlc_object expected, got nil)\r\n"

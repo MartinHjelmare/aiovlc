@@ -443,6 +443,54 @@ class GetTitle(Command[GetTitleOutput]):
 
 
 @dataclass
+class Hotkey(NoOutputCommand):
+    """Represent the hotkey command, which runs a VLC action.
+
+    The name is a VLC action name, with or without the prefix "key-",
+    for example "vol-up" or "key-vol-up". The action runs as if the user
+    pressed its key.
+    """
+
+    prefix = "hotkey"
+    name: str
+    ERROR_PREFIXES: ClassVar[tuple[str, ...]] = (
+        "Unknown hotkey",
+        "Please specify a hotkey",
+    )
+
+    def build_command(self) -> str:
+        """Return the full command string.
+
+        VLC reads the rest of the line as the name, so the name must not
+        contain white space. White space includes the line breaks.
+        VLC action names are printable ASCII text.
+        """
+        if not isinstance(self.name, str):
+            raise CommandParameterError(
+                f"Invalid name parameter: {_short_repr(self.name)}",
+            )
+        # Send the checked text, not the parameter, which could be a str subclass.
+        name = str.__str__(self.name)
+        if (
+            not name
+            or not name.isascii()
+            or not name.isprintable()
+            or any(char.isspace() for char in name)
+        ):
+            raise CommandParameterError(f"Invalid name parameter: {name!r}")
+        return f"{self.prefix} {name}\n"
+
+    def parse_output(self, output: list[str]) -> None:
+        """Parse command output.
+
+        VLC returns an error text without "Error in" for a name that it does
+        not know and for a missing name.
+        """
+        if output and output[0].startswith(self.ERROR_PREFIXES):
+            raise CommandError(output[0])
+
+
+@dataclass
 class InfoOutput(CommandOutput):
     """Represent the info command output."""
 
