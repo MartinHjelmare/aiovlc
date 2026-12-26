@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.17.6 (2026-12-26)
+
+### Bug Fixes
+
+- Give a login one total time limit ([#439](https://github.com/MartinHjelmare/aiovlc/pull/439),
+  [`aac114f`](https://github.com/MartinHjelmare/aiovlc/commit/aac114f10e30f3cc27527b16a8ffbad91a2f0b1e))
+
+
 ## v0.17.5 (2026-12-26)
 
 ### Bug Fixes
