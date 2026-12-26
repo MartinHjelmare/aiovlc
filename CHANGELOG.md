@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.17.1 (2026-12-26)
+
+### Bug Fixes
+
+- Refuse text parameters that are not valid UTF-8
+  ([#433](https://github.com/MartinHjelmare/aiovlc/pull/433),
+  [`d97a8f0`](https://github.com/MartinHjelmare/aiovlc/commit/d97a8f0c89e40d537549a70180176010b684c90d))
+
+
 ## v0.17.0 (2026-12-26)
 
 ### Bug Fixes
