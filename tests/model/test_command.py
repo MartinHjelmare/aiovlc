@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Literal
 from unittest.mock import AsyncMock, call
 
@@ -14,6 +16,7 @@ from aiovlc.exceptions import (
     CommandError,
     CommandParameterError,
     CommandParseError,
+    ConnectError,
     ConnectReadError,
 )
 from aiovlc.model.command import (
@@ -507,6 +510,122 @@ async def test_get_title_command_error(
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(b"get_title\n")
     assert mock_reader.readuntil.call_count == 1
+
+
+class FormatInjectingName(str):
+    """Represent a hotkey name that adds a second command when formatted."""
+
+    __slots__ = ()
+
+    def __format__(self, format_spec: str) -> str:
+        """Return the name with a second command."""
+        return f"{self}\nquit"
+
+
+class NestedInjectingName(str):
+    """Represent a hotkey name whose text is a name that injects when formatted."""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        """Return a name that adds a second command when formatted."""
+        return FormatInjectingName("vol-up")
+
+
+class StrInjectingName(str):
+    """Represent a hotkey name that adds a second command as text."""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        """Return the name with a second command."""
+        return "vol-up\nquit"
+
+
+@pytest.mark.parametrize(
+    ("name", "command"),
+    [
+        ("vol-up", b"hotkey vol-up\n"),
+        (FormatInjectingName("vol-up"), b"hotkey vol-up\n"),
+        (NestedInjectingName("vol-up"), b"hotkey vol-up\n"),
+        (StrInjectingName("vol-up"), b"hotkey vol-up\n"),
+        ("key-vol-down", b"hotkey key-vol-down\n"),
+    ],
+)
+async def test_hotkey_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Any,
+    command: bytes,
+) -> None:
+    """Test the hotkey command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    assert await client_connected.hotkey(name) is None
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(command)
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        b"Unknown hotkey 'foo'\r\n> ",
+        b"Please specify a hotkey (ie key-quit or quit)\r\n> ",
+    ],
+)
+async def test_hotkey_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    read: bytes,
+) -> None:
+    """Test the hotkey command errors from VLC."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    with pytest.raises(CommandError) as err:
+        await client_connected.hotkey("foo")
+
+    assert str(err.value) == read.decode().removesuffix("\r\n> ")
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"hotkey foo\n")
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "error_message"),
+    [
+        ("", "Invalid name parameter: ''"),
+        ("vol-up quit", "Invalid name parameter: 'vol-up quit'"),
+        ("vol-up\tquit", "Invalid name parameter: 'vol-up\\tquit'"),
+        ("vol-up\nquit", "Invalid name parameter: 'vol-up\\nquit'"),
+        ("vol-up\r", "Invalid name parameter: 'vol-up\\r'"),
+        (" vol-up", "Invalid name parameter: ' vol-up'"),
+        ("vol-up\u00a0", "Invalid name parameter: 'vol-up\\xa0'"),
+        (None, "Invalid name parameter: None"),
+        (1, "Invalid name parameter: 1"),
+        ("vol-up\x00quit", "Invalid name parameter: 'vol-up\\x00quit'"),
+        ("vol-\u00fcp", "Invalid name parameter: 'vol-\u00fcp'"),
+        ("\ud800", "Invalid name parameter: '\\ud800'"),
+    ],
+)
+async def test_hotkey_command_parameter_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Any,
+    error_message: str,
+) -> None:
+    """Test the hotkey command parameter errors."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.hotkey(name)
+
+    assert str(err.value) == error_message
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.write.call_count == 0
 
 
 async def test_info_command(
@@ -1139,18 +1258,28 @@ async def test_loop_command_error(
     assert mock_writer.write.call_count == 0
 
 
+@pytest.mark.parametrize(
+    ("seconds", "command_line"),
+    [
+        (10, b"seek 10\n"),
+        (0, b"seek 0\n"),
+        ("7", b"seek 7\n"),
+    ],
+)
 async def test_seek_command(
     transport: AsyncMock,
     client_connected: Client,
+    seconds: Any,
+    command_line: bytes,
 ) -> None:
     """Test the seek command."""
     mock_reader, mock_writer = transport.return_value
     mock_reader.readuntil.return_value = b"> "
 
-    await client_connected.seek(10)
+    await client_connected.seek(seconds)
 
     assert mock_writer.write.call_count == 1
-    assert mock_writer.write.call_args == call(b"seek 10\n")
+    assert mock_writer.write.call_args == call(command_line)
     assert mock_reader.readuntil.call_count == 1
 
 
@@ -1161,6 +1290,23 @@ async def test_seek_command(
         ("abc", "Invalid seconds parameter: 'abc'"),
         (None, "Invalid seconds parameter: None"),
         (float("inf"), "Invalid seconds parameter: inf"),
+        (-1, "Parameter seconds must be 0 or more: -1"),
+        (-5, "Parameter seconds must be 0 or more: -5"),
+        (-0.5, "Parameter seconds must be 0 or more: -0.5"),
+        ("-0.5", "Invalid seconds parameter: '-0.5'"),
+        ("-5", "Parameter seconds must be 0 or more: '-5'"),
+        (Decimal("-0.5"), "Parameter seconds must be 0 or more: Decimal('-0.5')"),
+        (Fraction(-1, 2), "Parameter seconds must be 0 or more: Fraction(-1, 2)"),
+        pytest.param(
+            Fraction(-1, 10**5000),
+            "Parameter seconds must be 0 or more: <Fraction too large to show>",
+            id="negative_fraction_too_large",
+        ),
+        pytest.param(
+            10**5000,
+            "Invalid seconds parameter: <int too large to show>",
+            id="too_large",
+        ),
     ],
 )
 async def test_seek_command_error(
@@ -2334,3 +2480,128 @@ async def test_unknown_command(stream_client_logged_in: Client) -> None:
         await command.send(stream_client_logged_in)
 
     assert (await stream_client_logged_in.status()).state == "stopped"
+
+
+@pytest.mark.parametrize(
+    ("name", "reply"),
+    [("logout", b"Bye-bye!\r\n"), ("shutdown", b"Shutting down.\r\n")],
+)
+async def test_closing_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["logout", "shutdown"],
+    reply: bytes,
+) -> None:
+    """Test the commands after which VLC closes the connection."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.read.side_effect = [reply, b""]
+
+    await getattr(client_connected, name)()
+
+    assert mock_writer.write.call_args_list == [call(f"{name}\n".encode())]
+    assert mock_reader.read.call_count == 2
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.close.call_count == 1
+    assert not client_connected.connected
+
+
+CLOSING_REPLIES = {"logout": "Bye-bye!", "shutdown": "Shutting down."}
+
+
+@pytest.mark.parametrize("name", ["logout", "shutdown"])
+@pytest.mark.parametrize(
+    ("reads", "message"),
+    [
+        (
+            [b"Unknown command `{name}'. Type `help' for help.\r\n> "],
+            "Unknown command `{name}'. Type `help' for help.",
+        ),
+        (
+            [b"Error in `{name}' failed\r\n", b""],
+            "Error in `{name}' failed",
+        ),
+        ([b"> "], "Unexpected {name} response: ['> ']"),
+        ([b"\r\n> "], "Unexpected {name} response: ['', '> ']"),
+        ([b"{reply}\r\n> "], "Unexpected {name} response: ['{reply}', '> ']"),
+        ([b"Bye", b"\r\nnow\r\n", b""], "Unexpected {name} response: ['Bye', 'now']"),
+        ([b"x" * 1024], f"Unexpected {{name}} response: ['{'x' * 1024}']"),
+    ],
+)
+async def test_closing_command_unexpected_reply(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["logout", "shutdown"],
+    reads: list[bytes],
+    message: str,
+) -> None:
+    """Test that an unexpected reply raises an error and closes the connection.
+
+    The read stops at a prompt and after the read limit.
+    """
+    mock_reader, mock_writer = transport.return_value
+    reply = CLOSING_REPLIES[name]
+    mock_reader.read.side_effect = [
+        read.replace(b"{name}", name.encode()).replace(b"{reply}", reply.encode())
+        for read in reads
+    ]
+
+    with pytest.raises(CommandError) as err:
+        await getattr(client_connected, name)()
+
+    assert str(err.value) == message.format(name=name, reply=reply)
+    assert mock_reader.read.call_count == len(reads)
+    assert mock_writer.close.call_count == 1
+    assert not client_connected.connected
+
+
+@pytest.mark.parametrize("name", ["logout", "shutdown"])
+async def test_closing_command_no_reply(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["logout", "shutdown"],
+) -> None:
+    """Test that a connection that ends with no reply raises a connect error."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.read.side_effect = [b""]
+
+    with pytest.raises(ConnectError, match=r"^Connection closed with no reply$"):
+        await getattr(client_connected, name)()
+
+    assert mock_writer.close.call_count == 1
+    assert not client_connected.connected
+
+
+@pytest.mark.parametrize("name", ["logout", "shutdown"])
+async def test_closing_command_write_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["logout", "shutdown"],
+) -> None:
+    """Test that a failed write raises an error and closes the connection."""
+    mock_reader, mock_writer = transport.return_value
+    mock_writer.drain.side_effect = ConnectionResetError("reset")
+
+    with pytest.raises(ConnectError, match=r"^Failed to write: reset$"):
+        await getattr(client_connected, name)()
+
+    assert mock_reader.read.call_count == 0
+    # write() closes the connection, and then the closing command again.
+    assert mock_writer.close.call_count == 2
+    assert not client_connected.connected
+
+
+@pytest.mark.parametrize("name", ["logout", "shutdown"])
+async def test_closing_command_read_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    name: Literal["logout", "shutdown"],
+) -> None:
+    """Test that a failed read raises an error and closes the connection."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.read.side_effect = ConnectionResetError("reset")
+
+    with pytest.raises(ConnectError, match=r"^Failed to read: reset$"):
+        await getattr(client_connected, name)()
+
+    assert mock_writer.close.call_count == 1
+    assert not client_connected.connected

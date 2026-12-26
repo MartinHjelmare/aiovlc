@@ -2,6 +2,38 @@
 
 <!-- version list -->
 
+## v0.14.0 (2026-12-26)
+
+### Bug Fixes
+
+- Refuse a negative position in seek ([#423](https://github.com/MartinHjelmare/aiovlc/pull/423),
+  [`6908f49`](https://github.com/MartinHjelmare/aiovlc/commit/6908f4979ba5fc8a0b2ed77afd0ab8eba5c1c593))
+
+### Features
+
+- Add hotkey command ([#425](https://github.com/MartinHjelmare/aiovlc/pull/425),
+  [`301d434`](https://github.com/MartinHjelmare/aiovlc/commit/301d4340eb8ebab7c43b4911a85d8aed1295e232))
+
+### Breaking Changes
+
+- `Client.seek` and `Seek` raise CommandParameterError for a negative number of seconds. Before, VLC
+  read `seek -5` as a relative seek and moved back 5 seconds. Use `Client.seek_relative` to move
+  back.
+
+
+## v0.13.1 (2026-12-26)
+
+### Bug Fixes
+
+- Match the error line to the command that was sent for get_title
+  ([#429](https://github.com/MartinHjelmare/aiovlc/pull/429),
+  [`43d7e3e`](https://github.com/MartinHjelmare/aiovlc/commit/43d7e3efcae49a36bd799cbb561773eeb5f13578))
+
+- Read a response to the prompt at the end of the received data
+  ([#428](https://github.com/MartinHjelmare/aiovlc/pull/428),
+  [`05ade60`](https://github.com/MartinHjelmare/aiovlc/commit/05ade60bc89deb38b166aaf8a2ffd2a96ed0275f))
+
+
 ## v0.13.0 (2026-12-26)
 
 ### Features

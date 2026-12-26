@@ -199,6 +199,42 @@ class NoOutputCommand(Command[None]):
 
 
 @dataclass
+class ClosingCommand(Command[None]):
+    """Represent a command after which VLC closes the connection.
+
+    VLC sends the reply and then closes the connection, with no prompt.
+    """
+
+    reply: ClassVar[str]
+
+    async def send(self, client: Client) -> None:
+        """Send the command and close the connection."""
+        raw_output = await client._send_closing_command(  # noqa: SLF001
+            self.build_command(),
+        )
+        command_output = raw_output.split("\r\n")
+        # The reply of VLC ends with a line break. A prompt at the end, from a
+        # server that does not close the connection, stays in the output, so
+        # that the output is not the reply.
+        if command_output[-1] == "":
+            command_output.pop()
+        LOGGER.debug("Command output: %s", command_output)
+        self.parse_output(command_output)
+
+    def parse_output(self, output: list[str]) -> None:
+        """Raise CommandError if the output is not the reply.
+
+        Raise with the first line if it is an error or the unknown command
+        text, as for the other commands.
+        """
+        if output == [self.reply]:
+            return
+        if output and output[0].startswith(("Unknown command `", "Error in")):
+            raise CommandError(output[0])
+        raise CommandError(f"Unexpected {self.prefix} response: {output}")
+
+
+@dataclass
 class PlaylistItemCommand(NoOutputCommand):
     """Represent a command that adds a playlist item.
 
@@ -450,6 +486,54 @@ class GetTitle(Command[GetTitleOutput]):
         if not output:
             raise CommandParseError("Could not get title.")
         return GetTitleOutput(title="\n".join(output))
+
+
+@dataclass
+class Hotkey(NoOutputCommand):
+    """Represent the hotkey command, which runs a VLC action.
+
+    The name is a VLC action name, with or without the prefix "key-",
+    for example "vol-up" or "key-vol-up". The action runs as if the user
+    pressed its key.
+    """
+
+    prefix = "hotkey"
+    name: str
+    ERROR_PREFIXES: ClassVar[tuple[str, ...]] = (
+        "Unknown hotkey",
+        "Please specify a hotkey",
+    )
+
+    def build_command(self) -> str:
+        """Return the full command string.
+
+        VLC reads the rest of the line as the name, so the name must not
+        contain white space. White space includes the line breaks.
+        VLC action names are printable ASCII text.
+        """
+        if not isinstance(self.name, str):
+            raise CommandParameterError(
+                f"Invalid name parameter: {_short_repr(self.name)}",
+            )
+        # Send the checked text, not the parameter, which could be a str subclass.
+        name = str.__str__(self.name)
+        if (
+            not name
+            or not name.isascii()
+            or not name.isprintable()
+            or any(char.isspace() for char in name)
+        ):
+            raise CommandParameterError(f"Invalid name parameter: {name!r}")
+        return f"{self.prefix} {name}\n"
+
+    def parse_output(self, output: list[str]) -> None:
+        """Parse command output.
+
+        VLC returns an error text without "Error in" for a name that it does
+        not know and for a missing name.
+        """
+        if output and output[0].startswith(self.ERROR_PREFIXES):
+            raise CommandError(output[0])
 
 
 @dataclass
@@ -973,6 +1057,14 @@ class Repeat(ModeCommand):
 
 
 @dataclass
+class Logout(ClosingCommand):
+    """Represent the logout command, after which VLC closes the connection."""
+
+    prefix = "logout"
+    reply = "Bye-bye!"
+
+
+@dataclass
 class Loop(ModeCommand):
     """Represent the loop command."""
 
@@ -992,19 +1084,27 @@ class Rewind(NoOutputCommand):
 
 @dataclass
 class Seek(NoOutputCommand):
-    """Represent the seek command."""
+    """Represent the seek command with an absolute position in seconds.
+
+    VLC reads a negative value as a relative seek, so it is refused.
+    Use SeekRelative to move relative to the current time.
+    """
 
     prefix = "seek"
     seconds: int
 
     def build_command(self) -> str:
         """Return the full command string."""
+        seconds = check_int("seconds", self.seconds)
+        # Check the value before int() cuts it, so -0.5 is refused too.
         try:
-            seconds = int(self.seconds)
-        except (OverflowError, TypeError, ValueError) as err:
+            negative = bool(self.seconds < 0)
+        except TypeError:
+            negative = seconds < 0
+        if negative:
             raise CommandParameterError(
-                f"Invalid seconds parameter: {self.seconds!r}",
-            ) from err
+                f"Parameter seconds must be 0 or more: {_short_repr(self.seconds)}",
+            )
         return f"{self.prefix} {seconds}\n"
 
 
@@ -1099,6 +1199,17 @@ def _format_decimal(value: float) -> str:
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return text
+
+
+@dataclass
+class Shutdown(ClosingCommand):
+    """Represent the shutdown command, which stops VLC.
+
+    VLC sends the reply to all connections and closes them.
+    """
+
+    prefix = "shutdown"
+    reply = "Shutting down."
 
 
 @dataclass

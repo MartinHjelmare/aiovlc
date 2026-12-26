@@ -34,6 +34,7 @@ class RealVLC:
     password: str
     # A directory that VLC can read, for media files of the tests.
     media_dir: Path
+    process: subprocess.Popen[bytes]
 
 
 def _get_free_port() -> int:
@@ -127,7 +128,7 @@ def run_real_vlc() -> Generator[RealVLC]:
         )
         try:
             _wait_for_port(process, port)
-            yield RealVLC("127.0.0.1", port, password, media_dir)
+            yield RealVLC("127.0.0.1", port, password, media_dir, process)
         finally:
             process.terminate()
             try:
