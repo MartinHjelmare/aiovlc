@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.12.0 (2026-12-26)
+
+### Features
+
+- Add playback rate and frame commands ([#421](https://github.com/MartinHjelmare/aiovlc/pull/421),
+  [`54f3340`](https://github.com/MartinHjelmare/aiovlc/commit/54f334034699d59e33fe5ba6a9085fd7cf32885d))
+
+
 ## v0.11.0 (2026-12-26)
 
 ### Features
