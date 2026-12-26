@@ -72,6 +72,24 @@ async def test_add_command_error(
     assert mock_reader.readuntil.call_count == 0
 
 
+@pytest.mark.parametrize("command", ["add", "enqueue"])
+async def test_playlist_item_not_utf8(
+    transport: AsyncMock,
+    client_connected: Client,
+    command: Literal["add", "enqueue"],
+) -> None:
+    """Test the add and enqueue commands refuse a lone surrogate in the item."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await getattr(client_connected, command)("/media/\udcff.mp3")
+
+    assert str(err.value) == "Parameter playlist_item must be valid UTF-8 text"
+    assert mock_writer.write.call_count == 0
+    assert mock_reader.readuntil.call_count == 0
+    assert client_connected.connected
+
+
 @pytest.mark.parametrize("name", ["chapter", "title"])
 @pytest.mark.parametrize(
     ("read", "index"),
@@ -299,6 +317,11 @@ async def test_playlist_item_options(
         (["start-time=10\nstop"], "Invalid option parameter: 'start-time=10\\nstop'"),
         (["start-time=10\rstop"], "Invalid option parameter: 'start-time=10\\rstop'"),
         (["start-time=10\tstop"], "Invalid option parameter: 'start-time=10\\tstop'"),
+        pytest.param(
+            ["start-time=\ud800"],
+            "Invalid option parameter: 'start-time=\\ud800'",
+            id="lone_surrogate",
+        ),
         (
             ["no-video", "a b"],
             "Invalid option parameter: 'a b'",
@@ -347,6 +370,7 @@ async def test_playlist_item_options_error(
     assert str(err.value) == error_message
     assert mock_writer.write.call_count == 0
     assert mock_reader.readuntil.call_count == 0
+    assert client_connected.connected
 
 
 @pytest.mark.parametrize(
@@ -1043,6 +1067,22 @@ async def test_password_command_line_break(
     assert "secret" not in str(err.value)
     assert mock_writer.write.call_count == 0
     assert mock_reader.readuntil.call_count == 0
+
+
+async def test_password_command_not_utf8(transport: AsyncMock) -> None:
+    """Test the password command refuses a lone surrogate in the password."""
+    client = Client("secret\ud800")
+    await client.connect()
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(AuthError) as err:
+        await client.login()
+
+    assert str(err.value) == "The password must be valid UTF-8 text."
+    assert "secret" not in str(err.value)
+    assert mock_writer.write.call_count == 0
+    assert mock_reader.readuntil.call_count == 0
+    assert client.connected
 
 
 async def test_pause_command(
@@ -2249,6 +2289,29 @@ async def test_set_list_value_command_str_subclass(
     assert mock_writer.write.call_args == call(b"vratio 4:3\n")
 
 
+async def test_set_list_value_command_str_subclass_encode(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test that a str subclass can not override the UTF-8 check of a value."""
+
+    class Ratio(str):
+        __slots__ = ()
+
+        def encode(self, *_args: object, **_kwargs: object) -> bytes:
+            return b"16:9"
+
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.set_vratio(Ratio("16:9\ud800"))
+
+    assert str(err.value) == "Invalid ratio parameter: '16:9\\ud800'"
+    assert mock_writer.write.call_count == 0
+    assert mock_reader.readuntil.call_count == 0
+    assert client_connected.connected
+
+
 @pytest.mark.parametrize(
     ("method", "value", "error_message"),
     [
@@ -2269,6 +2332,24 @@ async def test_set_list_value_command_str_subclass(
         ("set_vcrop", "4:3 x", "Invalid crop parameter: '4:3 x'"),
         ("set_vcrop", "4:3\t", "Invalid crop parameter: '4:3\\t'"),
         ("set_vcrop", 4, "Invalid crop parameter: 4"),
+        pytest.param(
+            "set_vratio",
+            "16:9\ud800",
+            "Invalid ratio parameter: '16:9\\ud800'",
+            id="ratio_lone_surrogate",
+        ),
+        pytest.param(
+            "set_vcrop",
+            "\udcff",
+            "Invalid crop parameter: '\\udcff'",
+            id="crop_lone_surrogate",
+        ),
+        pytest.param(
+            "set_vdeinterlace_mode",
+            "blend\ud800",
+            "Invalid mode parameter: 'blend\\ud800'",
+            id="mode_lone_surrogate",
+        ),
         ("set_vdeinterlace_mode", None, "Invalid mode parameter: None"),
         ("set_vzoom", "x", "Invalid zoom parameter: 'x'"),
         ("set_vzoom", None, "Invalid zoom parameter: None"),
@@ -2316,6 +2397,7 @@ async def test_set_list_value_command_error(
     assert str(err.value) == error_message
     assert mock_reader.readuntil.call_count == 0
     assert mock_writer.write.call_count == 0
+    assert client_connected.connected
 
 
 @pytest.mark.parametrize(
