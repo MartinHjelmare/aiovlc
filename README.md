@@ -49,7 +49,7 @@ Install this via pip (or your favourite package manager):
 ## Usage
 
 ```python
-from aiovlc.client import Client
+from aiovlc import Client
 
 
 async def print_status() -> None:
