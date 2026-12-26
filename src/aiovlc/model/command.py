@@ -183,24 +183,32 @@ class Command[T](ABC):
         return await self._send_command(client)
 
     async def _send_command(self, client: Client) -> T:
-        """Send the command."""
+        """Send the command.
+
+        If the output can not be parsed, the client gets the stream in step
+        again before the next command, see Client._send_command.
+        """
         command_line = self.build_command()
-        raw_output = await client._send_command(  # noqa: SLF001
+
+        def parse(raw_output: str) -> T:
+            """Raise CommandError for an error line, else parse the output."""
+            command_output = raw_output.split("\r\n")[:-1]
+            LOGGER.debug("Command output: %s", command_output)
+
+            if command_output and is_error_line(
+                command_output[0],
+                command_line,
+                free_text=self.free_text_output,
+            ):
+                raise CommandError(command_output[0])
+
+            return self.parse_output(command_output)
+
+        return await client._send_command(  # noqa: SLF001
             command_line,
+            parse,
             log_command=self.log_command,
         )
-
-        command_output = raw_output.split("\r\n")[:-1]
-        LOGGER.debug("Command output: %s", command_output)
-
-        if command_output and is_error_line(
-            command_output[0],
-            command_line,
-            free_text=self.free_text_output,
-        ):
-            raise CommandError(command_output[0])
-
-        return self.parse_output(command_output)
 
     def build_command(self) -> str:
         """Return the full command string."""
