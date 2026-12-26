@@ -287,8 +287,8 @@ class Client:
         a split at one exact byte of a long response. If the response that ended
         early, or the rest that the next command reads, can not be parsed, the
         client gets the stream in step again, see _sync. Commands with free text
-        output, as get_title and info, and commands without output can accept a
-        response that ended early.
+        output, as get_title and info, can accept a response that ended early.
+        Commands without output get the stream in step again for any output.
         """
         data = b""
 
