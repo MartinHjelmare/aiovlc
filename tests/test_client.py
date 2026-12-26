@@ -95,8 +95,9 @@ async def test_client_read_write(transport: AsyncMock, client: Client) -> None:
     assert transport.call_count == 1
     assert transport.call_args == call(host="localhost", port=4212)
 
-    read = await client.read()
-    assert read == "test\n"
+    # The telnet commands are removed and the rest of the line is kept.
+    assert await client.read() == "\r\n"
+    assert await client.read() == "test\n"
 
     message = "stop\n"
 
@@ -464,6 +465,97 @@ async def test_prompt_in_output(
     assert fake_server.commands == ["status", "get_length", "info", "get_time"]
 
 
+async def test_non_utf8_output(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test output with a file name in Latin-1."""
+    client = stream_client_logged_in
+    fake_server.responses |= {
+        "status": (
+            b"( new input: file:///music/\xe9t\xe9.wav )\r\n"
+            b"( audio volume: 0 )\r\n"
+            b"( state playing )\r\n"
+        ),
+    }
+
+    status = await client.status()
+    assert status.input_loc == "file:///music/\ufffdt\ufffd.wav"
+    assert status.state == "playing"
+    assert client.connected
+    assert (await client.volume()).audio_volume == 0
+    assert fake_server.commands == ["status", "volume"]
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        pytest.param(b"a\xffb", "a\ufffdb", id="lone_ff"),
+        pytest.param(b"a\xff\xffb", "a\ufffd\ufffdb", id="double_ff"),
+        pytest.param(b"a\xff\xfa\x01b", "a\ufffd\ufffd\x01b", id="ff_then_other_byte"),
+        pytest.param(b"a\xffb\xff", "a\ufffdb\ufffd", id="ff_at_end"),
+        pytest.param(b"a\xff\xfb b", "a\ufffd\ufffd%20b", id="ff_then_space"),
+        pytest.param(b"a\xff\xfb> b", "a\ufffd\ufffd>%20b", id="ff_then_prompt"),
+        pytest.param(
+            b"a\xff\xfe\x01b",
+            "a\ufffd\ufffd\x01b",
+            id="command_that_vlc_does_not_send",
+        ),
+        # VLC does not escape 0xFF, so this is removed as a telnet command.
+        pytest.param(b"a\xff\xfb\x01b", "ab", id="telnet_command"),
+    ],
+)
+async def test_output_with_ff_byte(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+    name: bytes,
+    expected: str,
+) -> None:
+    """Test that a 0xFF byte is kept, unless it starts a telnet echo command.
+
+    The status parser puts %20 in place of the spaces of the input location.
+    """
+    client = stream_client_logged_in
+    fake_server.responses |= {
+        "status": (
+            b"( new input: file:///music/" + name + b".wav )\r\n"
+            b"( audio volume: 0 )\r\n"
+            b"( state playing )\r\n"
+        ),
+    }
+
+    status = await client.status()
+    assert status.input_loc == f"file:///music/{expected}.wav"
+    assert (await client.volume()).audio_volume == 0
+    assert fake_server.commands == ["status", "volume"]
+
+
+async def test_ff_byte_at_line_end(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that 0xFF and a negotiation byte at a line end keep the line break."""
+    client = stream_client_logged_in
+    fake_server.responses |= {
+        "info": (
+            b"+----[ Meta data ]\r\n"
+            b"|\r\n"
+            b"| title: x\xff\xfb\r\n"
+            b"|\r\n"
+            b"+----[ end of stream info ]\r\n"
+        ),
+        "title": b"x\xff\xfe\r\n",
+    }
+    command = Command[None]()
+    command.prefix = "title"
+
+    assert (await client.info()).data == {"data": {"title": "x\ufffd\ufffd"}}
+    # The response ends with the value, so the prompt framing needs the line break.
+    await command.send(client)
+    assert (await client.status()).state == "stopped"
+    assert fake_server.commands == ["info", "title", "status"]
+
+
 async def test_concurrent_commands(
     fake_server: FakeVLCServer,
     stream_client_logged_in: Client,
@@ -813,16 +905,3 @@ async def test_connect_timeout_message(
         await client.connect()
 
     assert str(err.value) == message
-
-
-async def test_decode_error_closes_connection(
-    fake_server: FakeVLCServer,
-    stream_client_logged_in: Client,
-) -> None:
-    """Test that a response that fails to decode closes the connection."""
-    fake_server.responses["status"] = b"( new input: file:///a > \xfe.wav )\r\n"
-
-    with pytest.raises(UnicodeDecodeError):
-        await stream_client_logged_in.status()
-
-    assert not stream_client_logged_in.connected
