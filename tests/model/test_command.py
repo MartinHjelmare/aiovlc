@@ -16,7 +16,7 @@ from aiovlc.exceptions import (
     CommandParseError,
     ConnectReadError,
 )
-from aiovlc.model.command import NoOutputCommand, Password
+from aiovlc.model.command import NoOutputCommand, Password, StatsOutput
 
 
 class Bogus(NoOutputCommand):
@@ -215,6 +215,50 @@ async def test_get_time_command_error(
     assert str(err.value) == error_message
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(b"get_time\n")
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("read", "title"),
+    [
+        pytest.param(b"\r\n> ", "", id="stopped"),
+        pytest.param(b"silence.wav\r\n> ", "silence.wav", id="playing"),
+        pytest.param(b"a\nb.wav\r\n> ", "a\nb.wav", id="line_feed"),
+        pytest.param(b"first\r\nsecond\r\n> ", "first\nsecond", id="line_break"),
+    ],
+)
+async def test_get_title_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    read: bytes,
+    title: str,
+) -> None:
+    """Test the get title command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    output = await client_connected.get_title()
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"get_title\n")
+    assert mock_reader.readuntil.call_count == 1
+    assert output.title == title
+
+
+async def test_get_title_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test the get title command error."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    with pytest.raises(CommandParseError) as err:
+        await client_connected.get_title()
+
+    assert str(err.value) == "Could not get title."
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"get_title\n")
     assert mock_reader.readuntil.call_count == 1
 
 
@@ -446,6 +490,56 @@ async def test_info_command_error(
 
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(b"info\n")
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("read", "is_playing"),
+    [(b"0\r\n> ", False), (b"1\r\n> ", True)],
+)
+async def test_is_playing_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    read: bytes,
+    *,
+    is_playing: bool,
+) -> None:
+    """Test the is playing command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    output = await client_connected.is_playing()
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"is_playing\n")
+    assert mock_reader.readuntil.call_count == 1
+    assert output.is_playing is is_playing
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(b"> ", id="missing_line"),
+        pytest.param(b"\r\n> ", id="empty_line"),
+        pytest.param(b"2\r\n> ", id="bad_value"),
+        pytest.param(b"1\r\n1\r\n> ", id="extra_line"),
+    ],
+)
+async def test_is_playing_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    read: bytes,
+) -> None:
+    """Test the is playing command errors."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    with pytest.raises(CommandParseError) as err:
+        await client_connected.is_playing()
+
+    assert str(err.value) == "Could not get is playing."
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"is_playing\n")
     assert mock_reader.readuntil.call_count == 1
 
 
@@ -882,6 +976,127 @@ async def test_set_volume_command_error(
     assert str(err.value) == error_message
     assert mock_reader.readuntil.call_count == 0
     assert mock_writer.write.call_count == 0
+
+
+STATS_OUTPUT = (
+    b"+----[ begin of statistical info\r\n"
+    b"+-[Incoming]\r\n"
+    b"| input bytes read :      228 KiB\r\n"
+    b"| input bitrate    :      174 kb/s\r\n"
+    b"| demux bytes read :      191 KiB\r\n"
+    b"| demux bitrate    :      188 kb/s\r\n"
+    b"| demux corrupted  :        0\r\n"
+    b"| discontinuities  :        0\r\n"
+    b"|\r\n"
+    b"+-[Video Decoding]\r\n"
+    b"| video decoded    :      190\r\n"
+    b"| frames displayed :      164\r\n"
+    b"| frames lost      :        0\r\n"
+    b"|\r\n"
+    b"+-[Audio Decoding]\r\n"
+    b"| audio decoded    :      815\r\n"
+    b"| buffers played   :      407\r\n"
+    b"| buffers lost     :        0\r\n"
+    b"+----[ end of statistical info ]\r\n"
+)
+STATS_RESULT = StatsOutput(
+    input_bytes_read=228,
+    input_bitrate=174,
+    demux_bytes_read=191,
+    demux_bitrate=188,
+    demux_corrupted=0,
+    discontinuities=0,
+    video_decoded=190,
+    frames_displayed=164,
+    frames_lost=0,
+    audio_decoded=815,
+    buffers_played=407,
+    buffers_lost=0,
+)
+
+
+@pytest.mark.parametrize(
+    ("read", "stats_result"),
+    [
+        pytest.param(b"> ", None, id="stopped"),
+        pytest.param(STATS_OUTPUT + b"> ", STATS_RESULT, id="playing"),
+        pytest.param(
+            # VLC 4 adds a line.
+            STATS_OUTPUT.replace(
+                b"| frames lost ",
+                b"| frames late      :        3\r\n| frames lost ",
+            )
+            + b"> ",
+            STATS_RESULT,
+            id="unknown_line",
+        ),
+        pytest.param(
+            b"".join(reversed(STATS_OUTPUT.splitlines(keepends=True))) + b"> ",
+            STATS_RESULT,
+            id="other_order",
+        ),
+    ],
+)
+async def test_stats_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    read: bytes,
+    stats_result: StatsOutput | None,
+) -> None:
+    """Test the stats command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    output = await client_connected.stats()
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"stats\n")
+    assert mock_reader.readuntil.call_count == 1
+    assert output == stats_result
+
+
+@pytest.mark.parametrize(
+    ("read", "error_message"),
+    [
+        pytest.param(
+            STATS_OUTPUT.replace(b"| buffers lost     :        0\r\n", b"") + b"> ",
+            "Could not get stats: missing buffers_lost.",
+            id="missing_field",
+        ),
+        pytest.param(
+            STATS_OUTPUT.replace(b"      815", b"      bad") + b"> ",
+            "Could not get stats: invalid value for audio_decoded: bad",
+            id="bad_number",
+        ),
+        pytest.param(
+            STATS_OUTPUT.replace(b"      815", b"") + b"> ",
+            "Could not get stats: invalid value for audio_decoded: ",
+            id="missing_number",
+        ),
+        pytest.param(
+            b"unexpected\r\n> ",
+            "Could not get stats: missing input_bytes_read.",
+            id="unexpected_output",
+        ),
+    ],
+)
+async def test_stats_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    read: bytes,
+    error_message: str,
+) -> None:
+    """Test the stats command errors."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    with pytest.raises(CommandParseError) as err:
+        await client_connected.stats()
+
+    assert str(err.value) == error_message
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"stats\n")
+    assert mock_reader.readuntil.call_count == 1
 
 
 @pytest.mark.parametrize(
