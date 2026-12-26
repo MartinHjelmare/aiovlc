@@ -34,6 +34,7 @@ from .model.command import (
     InfoOutput,
     IsPlaying,
     IsPlayingOutput,
+    Logout,
     Loop,
     Next,
     Normal,
@@ -52,6 +53,7 @@ from .model.command import (
     SetRate,
     SetTitle,
     SetVolume,
+    Shutdown,
     Slower,
     Sort,
     SortKey,
@@ -82,6 +84,9 @@ PROMPT = "> "
 # prompt before this size, so that a server that never sends the prompt can
 # not fill the memory.
 MAX_RESPONSE_SIZE = 2**16
+# The most bytes that are read of the reply to a command after which VLC
+# closes the connection. The replies of VLC are much shorter.
+CLOSING_REPLY_LIMIT = 1024
 
 
 class Client:
@@ -273,6 +278,30 @@ class Client:
         except TimeoutError as err:
             raise ConnectError(self._error_message("Failed to read", err)) from err
 
+    async def _read_to_end(self, reader: asyncio.StreamReader) -> str:
+        """Return the decoded data up to the end of the stream.
+
+        Stop also at a prompt, which a server sends if it does not close the
+        connection, or after CLOSING_REPLY_LIMIT bytes. The whole read has one
+        timeout. The caller closes the connection.
+        """
+        prompt = PROMPT.encode("utf-8")
+        data = b""
+        try:
+            async with asyncio.timeout(self.timeout):
+                while (
+                    data != prompt
+                    and not data.endswith(b"\r\n" + prompt)
+                    and len(data) < CLOSING_REPLY_LIMIT
+                    and (chunk := await reader.read(CLOSING_REPLY_LIMIT))
+                ):
+                    data += chunk
+        except OSError as err:
+            raise ConnectError(self._error_message("Failed to read", err)) from err
+
+        LOGGER.debug("Bytes read: %s", data)
+        return _decode(data)
+
     async def write(self, command: str) -> None:
         """Write a command to the connection.
 
@@ -322,6 +351,46 @@ class Client:
             except BaseException:
                 self._close(writer)
                 raise
+        return response
+
+    async def _send_closing_command(self, command: str) -> str:
+        """Send a command after which VLC closes the connection.
+
+        Return the reply. VLC sends no prompt after the reply, so the reply is
+        read to the end of the stream. A server that does not close the
+        connection, for example one that does not know the command, sends a
+        prompt, which is then at the end of the reply.
+
+        Close the connection, also when the command fails. The client is then
+        not connected, as after disconnect, and connect works again. Raise
+        ConnectError if the connection ends with no reply, or if the client
+        connection is closed or replaced during the read.
+
+        The write, the read and the wait for the close each have the timeout.
+        """
+        if (writer := self._writer) is None:
+            raise ConnectError("Client is not connected")
+        async with self.command_lock:
+            if (reader := self._reader) is None or self._writer is None:
+                raise ConnectError("Client is not connected")
+            if self._writer is not writer:
+                raise ConnectError(
+                    "Client connection was replaced while the command waited",
+                )
+            LOGGER.debug("Sending command: %s", command.strip())
+            try:
+                await self.write(command)
+                response = await self._read_to_end(reader)
+                if self._writer is not writer:
+                    raise ConnectError(
+                        "Client connection was closed or replaced during the command",
+                    )
+                if not response:
+                    raise ConnectError("Connection closed with no reply")
+            finally:
+                self._close(writer)
+        with contextlib.suppress(OSError):
+            await asyncio.wait_for(writer.wait_closed(), timeout=self.timeout)
         return response
 
     async def login(self) -> PasswordOutput:
@@ -455,6 +524,17 @@ class Client:
         """Send the repeat command."""
         await Repeat(mode).send(self)
 
+    async def logout(self) -> None:
+        """Send the logout command to end the session.
+
+        VLC closes the connection. The client is then not connected, and
+        connect works again. The connection is closed also when the command
+        fails. Raise CommandError if the reply is not the one of VLC, and
+        ConnectError if the connection ends with no reply or is closed or
+        replaced during the command.
+        """
+        await Logout().send(self)
+
     async def loop(self, mode: Literal["on", "off"] | None = None) -> None:
         """Send the loop command."""
         await Loop(mode).send(self)
@@ -518,6 +598,18 @@ class Client:
     async def set_volume(self, volume: int) -> None:
         """Send the volume command with a parameter to set volume."""
         await SetVolume(volume).send(self)
+
+    async def shutdown(self) -> None:
+        """Send the shutdown command to stop VLC.
+
+        VLC stops, and all other clients of VLC lose their connection too,
+        also the ones that are not logged in. VLC then refuses new
+        connections. The client is not connected after the command, also when
+        the command fails. Raise CommandError if the reply is not the one of
+        VLC, and ConnectError if the connection ends with no reply or is
+        closed or replaced during the command.
+        """
+        await Shutdown().send(self)
 
     async def slower(self) -> None:
         """Send the slower command to make the playback rate slower."""

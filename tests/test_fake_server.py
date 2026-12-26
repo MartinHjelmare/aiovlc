@@ -17,7 +17,7 @@ from .fake_server import (
     WILL_ECHO,
     FakeVLCServer,
 )
-from .real_vlc import REQUIRE_VLC_ENV, RealVLC
+from .real_vlc import REQUIRE_VLC_ENV, RealVLC, run_real_vlc
 
 READ_TIMEOUT = 5
 
@@ -99,10 +99,24 @@ async def _read_response(
     return data
 
 
-async def _run_session(port: int, lines: list[str]) -> list[tuple[str, bytes]]:
+async def _read_to_end(reader: asyncio.StreamReader) -> bytes:
+    """Read until the end of the stream."""
+    data = b""
+    async with asyncio.timeout(READ_TIMEOUT):
+        while chunk := await reader.read(65536):
+            data += chunk
+    return data
+
+
+async def _run_session(
+    port: int,
+    lines: list[str],
+    closing_line: str | None = None,
+) -> list[tuple[str, bytes]]:
     """Send the lines on a raw stream and return the response to each line.
 
-    The first item is the response to the connection.
+    The first item is the response to the connection. The response to the
+    closing line, if there is one, is read to the end of the stream.
     """
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     try:
@@ -113,10 +127,51 @@ async def _run_session(port: int, lines: list[str]) -> list[tuple[str, bytes]]:
             responses.append(
                 (line, await _read_response(reader, (PROMPT, PASSWORD_PROMPT))),
             )
+        if closing_line is not None:
+            writer.write(f"{closing_line}\n".encode())
+            await writer.drain()
+            responses.append((closing_line, await _read_to_end(reader)))
     finally:
         writer.close()
         await writer.wait_closed()
     return responses
+
+
+async def _run_shutdown_session(port: int, password: str) -> list[tuple[str, bytes]]:
+    """Send shutdown and return what a logged in and another connection get.
+
+    The other connection is not logged in.
+    """
+    other_reader, other_writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        other_connect = await _read_response(other_reader, (WILL_ECHO,))
+        responses = await _run_session(port, [password], closing_line="shutdown")
+        other_end = await _read_to_end(other_reader)
+    finally:
+        other_writer.close()
+        await other_writer.wait_closed()
+    return [
+        ("<other connect>", other_connect),
+        *responses,
+        ("<other shutdown>", other_end),
+    ]
+
+
+async def _assert_refused(port: int) -> None:
+    """Assert that the port refuses a connection."""
+    with pytest.raises(ConnectionRefusedError):
+        await asyncio.open_connection("127.0.0.1", port)
+
+
+def _check_greeting(connect_response: bytes) -> None:
+    """Skip or fail the test if VLC is not the version of the fake server."""
+    if not connect_response.startswith(GREETING):
+        message = (
+            f"The fake server is made for {GREETING!r}, VLC gives {connect_response!r}"
+        )
+        if os.environ.get(REQUIRE_VLC_ENV):
+            pytest.fail(message)
+        pytest.skip(message)
 
 
 @pytest.fixture(name="real_vlc_reset")
@@ -140,14 +195,43 @@ async def test_fake_server_contract(
     ]
 
     real = await _run_session(real_vlc_reset.port, lines)
-    if not real[0][1].startswith(GREETING):
-        message = f"The fake server is made for {GREETING!r}, VLC gives {real[0][1]!r}"
-        if os.environ.get(REQUIRE_VLC_ENV):
-            pytest.fail(message)
-        pytest.skip(message)
+    _check_greeting(real[0][1])
     async with FakeVLCServer(real_vlc_reset.password) as fake_server:
         fake = await _run_session(fake_server.port, lines)
 
+    assert fake == real
+
+
+async def test_fake_server_contract_logout(real_vlc_reset: RealVLC) -> None:
+    """Test that logout gives the same bytes as a real VLC, to the end of the stream."""
+    lines = [real_vlc_reset.password]
+
+    real = await _run_session(real_vlc_reset.port, lines, closing_line="logout")
+    _check_greeting(real[0][1])
+    async with FakeVLCServer(real_vlc_reset.password) as fake_server:
+        fake = await _run_session(fake_server.port, lines, closing_line="logout")
+
+    assert fake == real
+
+
+async def test_fake_server_contract_shutdown() -> None:
+    """Test that shutdown gives the same bytes as a real VLC, which then stops.
+
+    The test runs its own VLC, because shutdown stops it.
+    """
+    with run_real_vlc() as real_vlc:
+        real = await _run_shutdown_session(real_vlc.port, real_vlc.password)
+        exit_code = await asyncio.to_thread(
+            real_vlc.process.wait,
+            timeout=READ_TIMEOUT,
+        )
+        await _assert_refused(real_vlc.port)
+    _check_greeting(real[0][1])
+    async with FakeVLCServer(real_vlc.password) as fake_server:
+        fake = await _run_shutdown_session(fake_server.port, real_vlc.password)
+        await _assert_refused(fake_server.port)
+
+    assert exit_code == 0
     assert fake == real
 
 

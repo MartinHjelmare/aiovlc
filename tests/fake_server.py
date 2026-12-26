@@ -14,6 +14,9 @@ PASSWORD_PROMPT = b"Password: "
 PROMPT = b"> "
 WILL_ECHO = b"\xff\xfb\x01"
 WONT_ECHO = b"\xff\xfc\x01"
+# VLC closes the connection after these replies and sends no prompt.
+LOGOUT_REPLY = b"Bye-bye!\r\n"
+SHUTDOWN_REPLY = b"Shutting down.\r\n"
 # The seconds to wait between the parts of a split response.
 SPLIT_WAIT = 0.02
 
@@ -133,6 +136,11 @@ class FakeVLCServer:
     - splits: For each command name, the byte offsets where the server splits
       the response with the prompt, with a short wait after each part.
 
+    The commands logout and shutdown are not in the responses, because VLC
+    sends no prompt after them. logout closes the connection. shutdown sends
+    its reply to all connections, also those that are not logged in, closes
+    them and stops the server, so that new connections are refused.
+
     The received command lines are in commands. Passwords are not included.
     The number of client connections that are open is in open_connections.
     Use wait_for to wait for a change of commands or open_connections.
@@ -148,8 +156,10 @@ class FakeVLCServer:
         self.welcome = b"Welcome, Master"
         self.commands: list[str] = []
         self.open_connections = 0
+        self._writers: set[asyncio.StreamWriter] = set()
         self._changed = asyncio.Condition()
         self._server: asyncio.Server | None = None
+        self._port = 0
 
     async def __aenter__(self) -> Self:
         """Start the server with context manager."""
@@ -167,6 +177,8 @@ class FakeVLCServer:
             host="127.0.0.1",
             port=0,
         )
+        # The sockets are gone when the server stops, for example after shutdown.
+        self._port = self._server.sockets[0].getsockname()[1]
 
     async def stop(self) -> None:
         """Stop the server and close the connections."""
@@ -188,8 +200,7 @@ class FakeVLCServer:
     @property
     def port(self) -> int:
         """Return the port of the server."""
-        assert self._server is not None
-        return self._server.sockets[0].getsockname()[1]
+        return self._port
 
     async def _handle_client(
         self,
@@ -198,6 +209,7 @@ class FakeVLCServer:
     ) -> None:
         """Handle a client connection."""
         self.open_connections += 1
+        self._writers.add(writer)
         await self._notify_changed()
         try:
             if await self._login(reader, writer):
@@ -206,6 +218,7 @@ class FakeVLCServer:
             pass
         finally:
             self.open_connections -= 1
+            self._writers.discard(writer)
             writer.close()
             await self._notify_changed()
 
@@ -247,6 +260,13 @@ class FakeVLCServer:
                 return
             if delay := self.delays.get(name):
                 await asyncio.sleep(delay)
+            if command == "logout":
+                writer.write(LOGOUT_REPLY)
+                await writer.drain()
+                return
+            if command == "shutdown":
+                self._shutdown()
+                return
 
             response = self._get_output(command, name) + PROMPT
             start = 0
@@ -258,6 +278,17 @@ class FakeVLCServer:
                 start = offset
             writer.write(response[start:])
             await writer.drain()
+
+    def _shutdown(self) -> None:
+        """Send the shutdown reply to all connections and stop the server.
+
+        Closing a writer sends the data that it holds first.
+        """
+        assert self._server is not None
+        self._server.close()
+        for writer in self._writers:
+            writer.write(SHUTDOWN_REPLY)
+            writer.close()
 
     def _get_output(self, command: str, name: str) -> bytes:
         """Return the output for a command line."""
