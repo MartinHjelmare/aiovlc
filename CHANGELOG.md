@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.9.5 (2026-12-26)
+
+### Bug Fixes
+
+- Close connection after failed login ([#409](https://github.com/MartinHjelmare/aiovlc/pull/409),
+  [`ed42854`](https://github.com/MartinHjelmare/aiovlc/commit/ed42854600632918f3a3e6426d8bfb6baf4ab48f))
+
+
 ## v0.9.4 (2026-12-26)
 
 ### Bug Fixes
