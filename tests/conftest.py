@@ -32,7 +32,13 @@ def transport_fixture() -> Generator[AsyncMock]:
         return await mock_reader.readuntil(b"> ")
 
     mock_reader.read.side_effect = read
-    with patch("asyncio.open_connection", autospec=True) as open_connection:
+    # The mocked reader returns the next response for each read, so the read of
+    # the data that was received before a command would take it. That read is
+    # tested with the fake server.
+    with (
+        patch("asyncio.open_connection", autospec=True) as open_connection,
+        patch.object(Client, "_read_received", autospec=True, return_value=b""),
+    ):
         open_connection.return_value = (mock_reader, mock_writer)
         yield open_connection
 

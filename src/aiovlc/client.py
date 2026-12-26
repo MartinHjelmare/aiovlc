@@ -289,6 +289,8 @@ class Client:
         client gets the stream in step again, see _sync. Commands with free text
         output, as get_title and info, can accept a response that ended early.
         Commands without output get the stream in step again for any output.
+        If the rest is received before the next command is sent, the client gets
+        the stream in step again before it sends that command, see _send_command.
         """
         data = b""
 
@@ -397,6 +399,11 @@ class Client:
         rest of another response, so the stream could be out of step. Then get
         the stream in step again before the next command is sent, see _sync.
 
+        VLC sends nothing between the prompt and the next command. If data was
+        received before the command is sent, it is the rest of a response that
+        ended early, and its parser accepted the cut response, for example a
+        title. Then get the stream in step again before the command is sent.
+
         The command is for the connection that the client has when the command
         is called. If connect() makes a new connection while the command waits
         for its turn, the command is not sent, because the new connection is not
@@ -408,7 +415,7 @@ class Client:
         if (writer := self._writer) is None:
             raise ConnectError("Client is not connected")
         async with self.command_lock:
-            if self._writer is None:
+            if (reader := self._reader) is None or self._writer is None:
                 raise ConnectError("Client is not connected")
             if self._writer is not writer:
                 raise ConnectError(
@@ -416,6 +423,16 @@ class Client:
                 )
             if not self._logged_in:
                 raise ConnectError("Client is not logged in")
+            if received := await self._read_received(reader, writer):
+                await self._sync(writer)
+                if self._writer is not writer:
+                    raise ConnectReadError(
+                        ConnectError(
+                            "the stream could not be put in step again "
+                            "after data that was received before the command",
+                        ),
+                        received,
+                    )
             if log_command:
                 LOGGER.debug("Sending command: %s", command.strip())
             try:
@@ -429,6 +446,32 @@ class Client:
             except CommandParseError:
                 await self._sync(writer)
                 raise
+
+    async def _read_received(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> bytes:
+        """Read and return the data that was received, without waiting for more.
+
+        A read that has to wait is cancelled, and no data is lost then. The
+        event loop runs once during that read, so data that was at the socket
+        but not yet in the reader is then in the reader: read a second time.
+        Close the connection if the read fails.
+        """
+        received = b""
+        try:
+            for _ in range(2):
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(0):
+                        received = await reader.read(MAX_RESPONSE_SIZE)
+                    break
+        except OSError as err:
+            self._close(writer)
+            raise ConnectError(self._error_message("Failed to read", err)) from err
+        if received:
+            LOGGER.debug("Data received before the command: %s", received)
+        return received
 
     async def _sync(self, writer: asyncio.StreamWriter) -> None:
         """Get the stream in step again after output that can not be parsed.
