@@ -112,12 +112,43 @@ def check_password(password: object) -> str:
     return string_password
 
 
+def is_error_line(line: str, command_line: str, *, free_text: bool = False) -> bool:
+    """Return True if the line is an error line of VLC.
+
+    VLC names the command in an error line, for example
+    "Error in `add' lua/intf/cli.lua:185: ..." for a command without an argument,
+    "Error in `volume abc' lua/modules/common.lua:207: ..." for a command with
+    an argument, and "Unknown command `nope'. Type `help' for help." for an
+    unknown command. VLC uses the main name of the command, also when the
+    command line has an alias of it, for example "goto" for "gotoitem".
+
+    If the first output line of the command is free text, for example a title,
+    the line is an error only if it names the command that was sent. A title
+    that starts with "Error in" is then output. The limit: a title that starts
+    with an error line for the command, for example "Error in `get_title' x",
+    is taken as an error.
+    """
+    if not free_text:
+        return line.startswith(("Unknown command `", "Error in"))
+    name = command_line.split(" ", maxsplit=1)[0].strip()
+    return line.startswith(
+        (
+            f"Error in `{name}'",
+            f"Error in `{name} ",
+            f"Unknown command `{name}'",
+        ),
+    )
+
+
 @dataclass
 class Command[T](ABC):
     """Represent a VLC command."""
 
     log_command: ClassVar[bool] = True
     prefix: ClassVar[str]
+    # True if the first output line can be any text, for example a title.
+    # The prefix must then be the main name of the command, not an alias.
+    free_text_output: ClassVar[bool] = False
     # Only Password uses it. Client reads each command response to the prompt.
     read_terminator: ClassVar[str] = DEFAULT_COMMAND_READ_TERMINATOR
 
@@ -127,18 +158,21 @@ class Command[T](ABC):
 
     async def _send_command(self, client: Client) -> T:
         """Send the command."""
+        command_line = self.build_command()
         raw_output = await client._send_command(  # noqa: SLF001
-            self.build_command(),
+            command_line,
             log_command=self.log_command,
         )
 
         command_output = raw_output.split("\r\n")[:-1]
         LOGGER.debug("Command output: %s", command_output)
 
-        if command_output:
-            first_line = command_output[0]
-            if first_line.startswith(("Unknown command `", "Error in")):
-                raise CommandError(first_line)
+        if command_output and is_error_line(
+            command_output[0],
+            command_line,
+            free_text=self.free_text_output,
+        ):
+            raise CommandError(command_output[0])
 
         return self.parse_output(command_output)
 
@@ -430,6 +464,7 @@ class GetTitle(Command[GetTitleOutput]):
     """
 
     prefix = "get_title"
+    free_text_output = True
 
     def parse_output(self, output: list[str]) -> GetTitleOutput:
         """Parse command output.
