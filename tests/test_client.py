@@ -7,7 +7,9 @@ from collections.abc import Callable
 import errno
 from pathlib import Path
 import re
+import secrets
 import shutil
+import socket
 from unittest.mock import AsyncMock, call, patch
 from urllib.parse import unquote
 
@@ -2315,3 +2317,143 @@ async def test_connect_timeout_message(
         await client.connect()
 
     assert str(err.value) == message
+
+
+async def test_split_response_before_get_title(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test a cut response that parses, and the rest that comes before get_title.
+
+    The info response ends early after a prompt in a value, and the cut
+    response can be parsed. get_title accepts any text, so it would take the
+    rest of the info response as its title. The client syncs the stream before
+    it sends get_title, because data was received before the command.
+    """
+    client = stream_client_logged_in
+    info = b"+----[ Meta data ]\r\n|\r\n| filename: a\r\n> b.wav\r\n|\r\n"
+    end = b"+----[ end of stream info ]\r\n"
+    fake_server.responses |= {"info": info + end, "get_title": b"x.wav\r\n"}
+    fake_server.splits["info"] = (info.index(b"> ") + 2,)
+
+    assert (await client.info()).data == {"data": {"filename": "a"}}
+    # Wait for the rest of the info response.
+    await asyncio.sleep(0.1)
+    assert (await client.get_title()).title == "x.wav"
+
+    assert client.connected
+    assert (await client.volume()).audio_volume == 0
+    assert _sync_as_name(fake_server.commands) == [
+        "info",
+        "sync",
+        "get_title",
+        "volume",
+    ]
+
+
+async def test_received_before_command_sync_fails(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that the command is not sent if the sync after received data fails."""
+    client = stream_client_logged_in
+    fake_server.responses["get_title"] = b"a\r\n> b.wav\r\n"
+    fake_server.splits["get_title"] = (5,)
+    monkeypatch.setattr(secrets, "token_hex", lambda _n: "0" * 16)
+    fake_server.close_on.add(f"aiovlc-sync-{'0' * 16}")
+
+    # The title is cut after the prompt, and the rest comes before the next command.
+    assert (await client.get_title()).title == "a"
+    await asyncio.sleep(0.1)
+    with pytest.raises(ConnectReadError) as err:
+        await client.volume()
+
+    assert err.value.partial_bytes == b"b.wav\r\n> "
+    assert str(err.value) == (
+        "Failed to read: the stream could not be put in step again after data "
+        "that was received before the command. Partial bytes read: b'b.wav\\r\\n> '"
+    )
+    assert not client.connected
+    assert _sync_as_name(fake_server.commands) == ["get_title", "sync"]
+
+
+async def test_read_received_error() -> None:
+    """Test that a failed read of received data closes the connection."""
+    client = Client("test-password")
+    reader = asyncio.StreamReader()
+    writer = AsyncMock(spec=asyncio.StreamWriter)
+    client._reader, client._writer = reader, writer  # noqa: SLF001
+    client._set_logged_in()  # noqa: SLF001
+    reader.set_exception(ConnectionResetError("Connection reset by peer"))
+
+    with pytest.raises(
+        ConnectError,
+        match=r"^Failed to read: Connection reset by peer$",
+    ):
+        await client.volume()
+
+    assert not client.connected
+    assert writer.write.call_count == 0
+    assert writer.close.call_count == 1
+
+
+async def test_read_received_eof() -> None:
+    """Test that the end of the stream before a command is not received data."""
+    client = Client("test-password", timeout=1)
+    reader = asyncio.StreamReader()
+    writer = AsyncMock(spec=asyncio.StreamWriter)
+    client._reader, client._writer = reader, writer  # noqa: SLF001
+    client._set_logged_in()  # noqa: SLF001
+    reader.feed_eof()
+
+    with pytest.raises(ConnectReadError) as err:
+        await client.volume()
+
+    assert err.value.partial_bytes == b""
+    assert writer.write.call_args == call(b"volume\n")
+    assert not client.connected
+
+
+async def test_received_before_command_not_in_reader() -> None:
+    """Test data that is at the socket, but not yet in the reader, before a command.
+
+    The event loop does not run between the end of the cut response and the
+    next command, so the rest of the response is not yet in the reader.
+    """
+    loop = asyncio.get_running_loop()
+    client_sock, server_sock = socket.socketpair()
+    server_sock.setblocking(False)  # noqa: FBT003
+    reader, writer = await asyncio.open_connection(sock=client_sock)
+    client = Client("test-password", timeout=1)
+    client._reader, client._writer = reader, writer  # noqa: SLF001
+    client._set_logged_in()  # noqa: SLF001
+    received_lines: list[str] = []
+
+    async def serve() -> None:
+        """Respond to the sync command and to get_title."""
+        data = b""
+        while chunk := await loop.sock_recv(server_sock, 1024):
+            data += chunk
+            while b"\n" in data:
+                line, data = data.split(b"\n", maxsplit=1)
+                name = line.decode()
+                received_lines.append(name)
+                reply = (
+                    b"x.wav\r\n"
+                    if name == "get_title"
+                    else f"Unknown command `{name}'. Type `help' for help.\r\n".encode()
+                )
+                await loop.sock_sendall(server_sock, reply + b"> ")
+
+    # The rest of a cut response, sent with no chance for the loop to read it.
+    server_sock.send(b"b.wav\r\n> ")
+    server = asyncio.create_task(serve())
+    try:
+        assert (await client.get_title()).title == "x.wav"
+    finally:
+        await client.disconnect()
+        await server
+        server_sock.close()
+
+    assert _sync_as_name(received_lines) == ["sync", "get_title"]
