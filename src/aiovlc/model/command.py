@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import asyncio
 from collections.abc import Sequence
 import contextlib
 from dataclasses import dataclass, field
@@ -20,8 +21,6 @@ from aiovlc.exceptions import (
 )
 
 if TYPE_CHECKING:
-    import asyncio
-
     from aiovlc.client import Client
 
 DEFAULT_COMMAND_READ_TERMINATOR = "> "
@@ -1053,6 +1052,10 @@ class Password(Command[PasswordOutput]):
 
         Raise ConnectError if VLC replies that it is shutting down, because VLC
         then closes the connection.
+
+        The login has one time limit, the client timeout, from when it gets the
+        command lock. Raise ConnectError and close the connection if the login
+        takes longer, for example when the server sends empty lines without end.
         """
         # Check the password before the prompt is read,
         # so that a refused password does not consume the prompt.
@@ -1067,9 +1070,20 @@ class Password(Command[PasswordOutput]):
                     "Client connection was replaced while the login waited",
                 )
             try:
-                password_output = await self._login(client, writer)
+                # One time limit for the full login, as for a command response,
+                # so that a server that sends empty lines can not keep the login
+                # and the command lock without end. The reads and the write
+                # turn their own timeouts into ConnectError, so a TimeoutError
+                # here is the time limit of the login.
+                async with asyncio.timeout(client.timeout):
+                    password_output = await self._login(client, writer)
             except AuthError:
                 raise
+            except TimeoutError as err:
+                client._close(writer)  # noqa: SLF001
+                raise ConnectError(
+                    client._error_message("Failed to login", err),  # noqa: SLF001
+                ) from err
             except BaseException:
                 client._close(writer)  # noqa: SLF001
                 raise

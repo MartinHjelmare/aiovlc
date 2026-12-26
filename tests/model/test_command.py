@@ -1045,6 +1045,103 @@ async def test_password_command_connection_closed(
         await client_connected.login()
 
 
+@pytest.mark.parametrize("empty_lines", [1, 3])
+async def test_password_command_empty_lines_in_time_limit(
+    transport: AsyncMock,
+    client_connected: Client,
+    empty_lines: int,
+) -> None:
+    """Test a login that gets empty lines and the reply in the time limit."""
+    client_connected.timeout = 0.5
+    mock_reader, _ = transport.return_value
+    reads = iter(
+        [
+            b"VLC media player 3.0.9.2 Vetinari\nPassword: ",
+            *[b"\r\n"] * empty_lines,
+            b"Welcome, Master\r\n",
+            b"> ",
+        ],
+    )
+
+    async def readuntil(_separator: bytes) -> bytes:
+        await asyncio.sleep(0.01)
+        return next(reads)
+
+    mock_reader.readuntil.side_effect = readuntil
+
+    output = await client_connected.login()
+
+    assert output.response == "Welcome, Master"
+    assert client_connected.logged_in
+
+
+async def test_password_command_time_limit(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test that a login that gets empty lines without end times out.
+
+    Each read ends before the read timeout, but the login has one time limit
+    for all its steps.
+    """
+    client_connected.timeout = 0.2
+    mock_reader, mock_writer = transport.return_value
+    reads = 0
+
+    async def readuntil(_separator: bytes) -> bytes:
+        nonlocal reads
+        reads += 1
+        await asyncio.sleep(0.05)
+        if reads == 1:
+            return b"VLC media player 3.0.9.2 Vetinari\nPassword: "
+        return b"\r\n"
+
+    mock_reader.readuntil.side_effect = readuntil
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    with pytest.raises(ConnectError) as err:
+        await client_connected.login()
+
+    assert loop.time() - start < 1
+    assert str(err.value) == "Failed to login: timed out after 0.2 seconds"
+    assert isinstance(err.value.__cause__, TimeoutError)
+    assert reads > 2
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.close.called
+    assert not client_connected.connected
+    assert not client_connected.logged_in
+    assert not client_connected.command_lock.locked()
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await client_connected.status()
+
+
+async def test_password_command_cancelled(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test that a cancelled login is not turned into a ConnectError."""
+    mock_reader, mock_writer = transport.return_value
+    read_started = asyncio.Event()
+
+    async def readuntil(_separator: bytes) -> bytes:
+        read_started.set()
+        await asyncio.sleep(10)
+        return b""  # pragma: no cover
+
+    mock_reader.readuntil.side_effect = readuntil
+    task = asyncio.create_task(client_connected.login())
+    await read_started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert mock_writer.close.called
+    assert not client_connected.connected
+    assert not client_connected.command_lock.locked()
+
+
 async def test_password_command_logs_in(
     transport: AsyncMock,
     client: Client,
