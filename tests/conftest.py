@@ -22,6 +22,16 @@ def transport_fixture() -> Generator[AsyncMock]:
     """Mock the transport."""
     mock_reader = AsyncMock(spec=asyncio.StreamReader)
     mock_writer = AsyncMock(spec=asyncio.StreamWriter)
+
+    async def read(_n: int = -1) -> bytes:
+        """Return the next readuntil value.
+
+        The client reads a command response with read, and the login lines
+        with readuntil. The mocked tests set both with readuntil.
+        """
+        return await mock_reader.readuntil(b"> ")
+
+    mock_reader.read.side_effect = read
     with patch("asyncio.open_connection", autospec=True) as open_connection:
         open_connection.return_value = (mock_reader, mock_writer)
         yield open_connection
