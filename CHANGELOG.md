@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.9.2 (2026-12-26)
+
+### Bug Fixes
+
+- Refuse a seek parameter that is not an integer
+  ([#406](https://github.com/MartinHjelmare/aiovlc/pull/406),
+  [`9a5bedd`](https://github.com/MartinHjelmare/aiovlc/commit/9a5bedd80940e70478894a1afb85ff77c2b1e4ff))
+
+
 ## v0.9.1 (2026-12-26)
 
 ### Bug Fixes
