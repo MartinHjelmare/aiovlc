@@ -2,6 +2,46 @@
 
 <!-- version list -->
 
+## v0.17.2 (2026-12-26)
+
+### Bug Fixes
+
+- Refuse a command before login ([#432](https://github.com/MartinHjelmare/aiovlc/pull/432),
+  [`bc266e6`](https://github.com/MartinHjelmare/aiovlc/commit/bc266e6d26e2fd176584f05141c8e5668b46a44b))
+
+
+## v0.17.1 (2026-12-26)
+
+### Bug Fixes
+
+- Refuse text parameters that are not valid UTF-8
+  ([#433](https://github.com/MartinHjelmare/aiovlc/pull/433),
+  [`d97a8f0`](https://github.com/MartinHjelmare/aiovlc/commit/d97a8f0c89e40d537549a70180176010b684c90d))
+
+
+## v0.17.0 (2026-12-26)
+
+### Bug Fixes
+
+- Raise connection error when VLC shuts down during login
+  ([#431](https://github.com/MartinHjelmare/aiovlc/pull/431),
+  [`5cfb707`](https://github.com/MartinHjelmare/aiovlc/commit/5cfb707f78159227ab5a3485bdb49a1f7547b82a))
+
+### Breaking Changes
+
+- Client.login() raises ConnectError("VLC is shutting down") when VLC replies "Shutting down." to
+  the password, instead of CommandError("Unexpected password response: Shutting down."). The
+  connection is closed as before.
+
+
+## v0.16.0 (2026-12-26)
+
+### Features
+
+- Add track and video setting commands ([#427](https://github.com/MartinHjelmare/aiovlc/pull/427),
+  [`a068b2d`](https://github.com/MartinHjelmare/aiovlc/commit/a068b2d579b8c5ef0066233da4ea1fb7790e71cb))
+
+
 ## v0.15.0 (2026-12-26)
 
 ### Features

@@ -166,6 +166,7 @@ class FakeVLCServer:
     them and stops the server, so that new connections are refused.
 
     The received command lines are in commands. Passwords are not included.
+    The number of lines received at the password prompt is in password_lines.
     The number of client connections that are open is in open_connections.
     Use wait_for to wait for a change of commands or open_connections.
     """
@@ -179,6 +180,7 @@ class FakeVLCServer:
         self.splits: dict[str, tuple[int, ...]] = {}
         self.welcome = b"Welcome, Master"
         self.commands: list[str] = []
+        self.password_lines = 0
         self.open_connections = 0
         self._writers: set[asyncio.StreamWriter] = set()
         self._changed = asyncio.Condition()
@@ -259,6 +261,7 @@ class FakeVLCServer:
         await writer.drain()
 
         while line := await reader.readline():
+            self.password_lines += 1
             if line.decode().rstrip("\n") == self.password:
                 writer.write(WONT_ECHO + b"\r\n" + self.welcome + b"\r\n" + PROMPT)
                 await writer.drain()

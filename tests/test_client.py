@@ -8,7 +8,7 @@ import errno
 from pathlib import Path
 import re
 import shutil
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, call, patch
 from urllib.parse import unquote
 
 import pytest
@@ -17,6 +17,7 @@ from aiovlc.client import MAX_RESPONSE_SIZE, Client
 from aiovlc.exceptions import (
     AuthError,
     CommandError,
+    CommandParameterError,
     CommandParseError,
     ConnectError,
     ConnectReadError,
@@ -26,6 +27,7 @@ from aiovlc.model.command import (
     ListValueChoice,
     NoOutputCommand,
     StatusOutput,
+    VolumeOutput,
 )
 
 from .conftest import MEDIA_FILE_SECONDS
@@ -302,6 +304,111 @@ async def test_login_unexpected_reply_closes_connection(
     assert fake_server.commands == ["status"]
 
 
+async def test_command_before_login(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that a command before login is refused and not sent."""
+    client = stream_client
+    await client.connect()
+
+    assert not client.logged_in
+    with pytest.raises(ConnectError, match=r"^Client is not logged in$"):
+        await client.status()
+    with pytest.raises(ConnectError, match=r"^Client is not logged in$"):
+        await client.logout()
+    with pytest.raises(ConnectError, match=r"^Client is not logged in$"):
+        await client.shutdown()
+
+    assert client.connected
+    assert (await client.login()).response == "Welcome, Master"
+    assert client.logged_in
+    assert (await client.status()).state == "stopped"
+    assert fake_server.password_lines == 1
+    assert fake_server.commands == ["status"]
+
+
+async def test_command_after_wrong_password(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that a command after a wrong password is refused and not sent."""
+    client = stream_client
+    client.password = "wrong-password"  # noqa: S105
+    await client.connect()
+
+    with pytest.raises(AuthError):
+        await client.login()
+
+    assert not client.logged_in
+    with pytest.raises(ConnectError, match=r"^Client is not logged in$"):
+        await client.status()
+
+    assert client.connected
+    client.password = "test-password"  # noqa: S105
+    assert (await client.login()).response == "Welcome, Master"
+    assert (await client.status()).state == "stopped"
+    assert fake_server.password_lines == 2
+    assert fake_server.commands == ["status"]
+
+
+async def test_command_waiting_for_failed_login(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that a command waiting for a failed login is refused and not sent."""
+    client = stream_client
+    client.password = "wrong-password"  # noqa: S105
+    await client.connect()
+
+    login_result, status_result = await asyncio.gather(
+        client.login(),
+        client.status(),
+        return_exceptions=True,
+    )
+
+    assert isinstance(login_result, AuthError)
+    assert isinstance(status_result, ConnectError)
+    assert str(status_result) == "Client is not logged in"
+    assert client.connected
+    assert fake_server.password_lines == 1
+    assert fake_server.commands == []
+
+
+async def test_logged_in(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that logged_in is only true for the connection that logged in."""
+    client = stream_client
+    assert not client.logged_in
+
+    await client.connect()
+    await client.login()
+    assert client.logged_in
+
+    await client.disconnect()
+    assert not client.logged_in
+
+    await client.connect()
+    assert not client.logged_in
+    await client.login()
+    await client.connect()
+    assert not client.logged_in
+    await client.login()
+
+    await client.logout()
+    assert not client.logged_in
+
+    await client.connect()
+    await client.login()
+    client.timeout = 0.05
+    fake_server.delays["status"] = 0.2
+    with pytest.raises(ConnectError, match=r"^Failed to read: timed out"):
+        await client.status()
+    assert not client.logged_in
+
+
 async def test_login_concurrent_with_command(
     fake_server: FakeVLCServer,
     stream_client: Client,
@@ -316,6 +423,21 @@ async def test_login_concurrent_with_command(
 
     assert output.response == "Welcome, Master"
     assert status.state == "stopped"
+    assert fake_server.commands == ["status"]
+
+
+async def test_command_not_utf8(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test a refused text parameter sends nothing and keeps the connection."""
+    client = stream_client_logged_in
+
+    with pytest.raises(CommandParameterError):
+        await client.add("/media/\udcff.mp3")
+
+    assert client.connected
+    assert (await client.status()).state == "stopped"
     assert fake_server.commands == ["status"]
 
 
@@ -592,6 +714,7 @@ async def test_shutdown(
         await stream_client_logged_in.shutdown()
 
         assert not stream_client_logged_in.connected
+        assert not stream_client_logged_in.logged_in
         with pytest.raises(ConnectError, match=r"^Client is not connected$"):
             await stream_client_logged_in.status()
         with pytest.raises(ConnectReadError) as err:
@@ -601,6 +724,29 @@ async def test_shutdown(
 
     with pytest.raises(ConnectError, match="Failed to connect"):
         await stream_client_logged_in.connect()
+    assert fake_server.commands == ["shutdown"]
+
+
+async def test_login_after_shutdown(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test login on a connection that VLC closed with the shutdown reply."""
+    other_client = Client(
+        fake_server.password,
+        host="127.0.0.1",
+        port=fake_server.port,
+        timeout=1,
+    )
+    async with other_client:
+        await fake_server.wait_for(lambda: fake_server.open_connections == 2)
+        await stream_client_logged_in.shutdown()
+
+        # The password write can fail first, which is also a ConnectError.
+        with pytest.raises(ConnectError):
+            await other_client.login()
+
+        assert not other_client.connected
     assert fake_server.commands == ["shutdown"]
 
 
@@ -854,12 +1000,20 @@ async def test_real_vlc_shutdown() -> None:
     """Test shutdown on a real VLC of its own, because shutdown stops it."""
     with run_real_vlc() as real_vlc:
         client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
-        async with client:
+        other_client = Client(
+            real_vlc.password,
+            host=real_vlc.host,
+            port=real_vlc.port,
+        )
+        async with client, other_client:
             await client.login()
 
             await client.shutdown()
 
             assert not client.connected
+            with pytest.raises(ConnectError):
+                await other_client.login()
+            assert not other_client.connected
             assert await asyncio.to_thread(real_vlc.process.wait, timeout=5) == 0
             with pytest.raises(ConnectError, match="Failed to connect"):
                 await client.connect()
@@ -1080,7 +1234,11 @@ async def test_real_vlc_prompt_at_line_start(
                 section.get("filename") == name.replace("\r\n", "\n")
                 for section in info.data.values()
             )
+            input_loc = (await client.status()).input_loc
+            assert input_loc is not None
+            assert unquote(input_loc) == unquote(uri)
             assert (await client.is_playing()).is_playing is True
+            assert client.connected
         finally:
             other_file.unlink()
             await client.clear()
@@ -1199,7 +1357,14 @@ async def test_prompt_at_line_start_in_output(
         await client.get_time()
     assert (await client.volume()).audio_volume == 0
     assert client.connected
-    assert fake_server.commands == ["get_title", "info", "status", "get_time", "volume"]
+    assert _sync_as_name(fake_server.commands) == [
+        "get_title",
+        "info",
+        "status",
+        "get_time",
+        "sync",
+        "volume",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1236,16 +1401,157 @@ async def test_split_response_after_prompt_in_value(
     fake_server: FakeVLCServer,
     stream_client_logged_in: Client,
 ) -> None:
-    """Test the limit: a split after a prompt in a value ends the response."""
+    """Test a split after a prompt in a value, which ends the response early.
+
+    The parse error sends a sync command, which drops the rest of the response,
+    so that the next command gets its own response.
+    """
     client = stream_client_logged_in
     fake_server.responses["get_title"] = b"> x.wav\r\n"
     fake_server.splits["get_title"] = (2,)
 
     with pytest.raises(CommandParseError, match="Could not get title"):
         await client.get_title()
-    # The next command gets the rest of the response.
-    with pytest.raises(CommandParseError, match="Could not get volume"):
+
+    assert client.connected
+    assert (await client.volume()).audio_volume == 0
+    assert _sync_as_name(fake_server.commands) == ["get_title", "sync", "volume"]
+
+
+def _sync_as_name(commands: list[str]) -> list[str]:
+    """Return the commands with "sync" for each sync command."""
+    return [
+        "sync" if re.fullmatch(r"aiovlc-sync-[0-9a-f]{16}", command) else command
+        for command in commands
+    ]
+
+
+async def test_parse_error_sync_before_waiting_command(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that the sync is sent before a command that waits for its turn."""
+    client = stream_client_logged_in
+    fake_server.responses["get_title"] = b"> x.wav\r\n"
+    fake_server.splits["get_title"] = (2,)
+
+    results = await asyncio.gather(
+        client.get_title(),
+        client.volume(),
+        return_exceptions=True,
+    )
+
+    assert isinstance(results[0], CommandParseError)
+    assert results[1] == VolumeOutput(audio_volume=0)
+    assert client.connected
+    assert _sync_as_name(fake_server.commands) == ["get_title", "sync", "volume"]
+
+
+async def test_error_line_no_sync(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that an error line of VLC is a full response and sends no sync."""
+    client = stream_client_logged_in
+    fake_server.responses["volume"] = b"Error in `volume' x\r\n"
+
+    with pytest.raises(CommandError, match=r"^Error in `volume' x$"):
         await client.volume()
+
+    assert client.connected
+    assert fake_server.commands == ["volume"]
+
+
+async def test_sync_wrong_reply(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that the connection is closed if the sync reply does not come."""
+    client = stream_client_logged_in
+    client.timeout = 0.1
+    fake_server.responses["volume"] = b"x\r\n"
+    with patch("aiovlc.client.secrets.token_hex", return_value="0" * 16):
+        fake_server.responses[f"aiovlc-sync-{'0' * 16}"] = b"other\r\n"
+
+        with pytest.raises(CommandParseError, match="Could not get volume"):
+            await client.volume()
+
+    assert not client.connected
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await client.volume()
+
+
+async def test_sync_rest_too_large(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a rest larger than the size limit closes the connection."""
+    client = stream_client_logged_in
+    fake_server.responses["get_title"] = b"> " + b"x" * MAX_RESPONSE_SIZE + b"\r\n"
+    fake_server.splits["get_title"] = (2,)
+
+    with pytest.raises(CommandParseError, match="Could not get title"):
+        await client.get_title()
+
+    assert not client.connected
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await client.volume()
+
+
+async def test_sync_connection_closed(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test that the connection is closed if the sync read fails."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.read.side_effect = [b"x\r\n> ", b""]
+
+    with pytest.raises(CommandParseError, match="Could not get volume"):
+        await client_connected.volume()
+
+    assert mock_writer.write.call_count == 2
+    assert mock_writer.write.call_args_list[1][0][0].startswith(b"aiovlc-sync-")
+    assert not client_connected.connected
+    assert mock_writer.close.called
+
+
+async def test_sync_cancelled(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test that a cancelled sync closes the connection and is not caught."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.read.side_effect = [b"x\r\n> ", asyncio.CancelledError]
+
+    with pytest.raises(asyncio.CancelledError):
+        await client_connected.volume()
+
+    assert not client_connected.connected
+    assert mock_writer.close.called
+
+
+async def test_sync_connection_replaced(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test that no sync is sent if connect() replaced the connection."""
+    mock_reader, mock_writer = transport.return_value
+    new_writer = AsyncMock(spec=asyncio.StreamWriter)
+
+    async def read(_n: int = -1) -> bytes:
+        """Replace the connection, as connect() does, and return the response."""
+        client_connected._writer = new_writer  # noqa: SLF001
+        return b"x\r\n> "
+
+    mock_reader.read.side_effect = read
+
+    with pytest.raises(CommandParseError, match="Could not get volume"):
+        await client_connected.volume()
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.close.called
+    assert client_connected._writer is new_writer  # noqa: SLF001
+    assert not new_writer.close.called
 
 
 @pytest.mark.parametrize(
@@ -1670,6 +1976,20 @@ async def test_write_timeout(transport: AsyncMock, client: Client) -> None:
     assert str(err.value) == "Failed to write: timed out after 10 seconds"
     assert not client.connected
     assert mock_writer.close.call_count == 1
+
+
+async def test_write_not_utf8(transport: AsyncMock, client: Client) -> None:
+    """Test that a command that is not valid UTF-8 does not close the connection."""
+    mock_writer: AsyncMock = transport.return_value[1]
+
+    await client.connect()
+
+    with pytest.raises(UnicodeEncodeError):
+        await client.write("add /media/\udcff.mp3\n")
+
+    assert client.connected
+    assert mock_writer.write.call_count == 0
+    assert mock_writer.close.call_count == 0
 
 
 async def test_write_cancelled(transport: AsyncMock, client: Client) -> None:

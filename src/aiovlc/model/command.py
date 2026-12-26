@@ -16,6 +16,7 @@ from aiovlc.exceptions import (
     CommandError,
     CommandParameterError,
     CommandParseError,
+    ConnectError,
 )
 
 if TYPE_CHECKING:
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
 
 DEFAULT_COMMAND_READ_TERMINATOR = "> "
 LINE_BREAKS = ("\r", "\n")
+# VLC sends this reply to all connections when it shuts down.
+SHUTDOWN_REPLY = "Shutting down."
 SortKey = Literal["id", "title", "artist", "genre", "random", "duration", "album"]
 
 
@@ -35,11 +38,27 @@ def has_line_break(value: str) -> bool:
     return any(line_break in value for line_break in LINE_BREAKS)
 
 
-def check_no_line_break(name: str, value: object) -> str:
-    """Raise if a string parameter contains a line break."""
+def is_utf8_text(value: str) -> bool:
+    """Return True if the text can be encoded as UTF-8.
+
+    A str can hold a lone surrogate, for example from os.fsdecode of a file
+    name that is not valid UTF-8. Such a text can not be sent to VLC.
+    """
+    try:
+        # Call str.encode, so that a str subclass can not override the check.
+        str.encode(value, "utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def check_text(name: str, value: object) -> str:
+    """Raise if a string parameter has a line break or is not valid UTF-8 text."""
     string_value = str(value)
     if has_line_break(string_value):
         raise CommandParameterError(f"Parameter {name} must not contain line breaks")
+    if not is_utf8_text(string_value):
+        raise CommandParameterError(f"Parameter {name} must be valid UTF-8 text")
     return string_value
 
 
@@ -75,7 +94,8 @@ def check_options(options: object) -> list[str]:
 
     The options must be a sequence of strings, for example a list.
     VLC reads each option up to the next space, so an option must not
-    contain white space. White space includes the line breaks.
+    contain white space. White space includes the line breaks. An option
+    must also be valid UTF-8 text.
     """
     if options is None:
         return []
@@ -93,7 +113,11 @@ def check_options(options: object) -> list[str]:
                 f"Invalid option parameter: {_short_repr(option)}",
             )
         string_option = option.removeprefix(":")
-        if not string_option or any(char.isspace() for char in string_option):
+        if (
+            not string_option
+            or any(char.isspace() for char in string_option)
+            or not is_utf8_text(string_option)
+        ):
             raise CommandParameterError(
                 f"Invalid option parameter: {_short_repr(option)}",
             )
@@ -102,13 +126,15 @@ def check_options(options: object) -> list[str]:
 
 
 def check_password(password: object) -> str:
-    """Raise AuthError if the password contains a line break.
+    """Raise AuthError if the password has a line break or is not valid UTF-8.
 
     The error message does not contain the password.
     """
     string_password = str(password)
     if has_line_break(string_password):
         raise AuthError("The password must not contain line breaks.")
+    if not is_utf8_text(string_password):
+        raise AuthError("The password must be valid UTF-8 text.")
     return string_password
 
 
@@ -157,24 +183,32 @@ class Command[T](ABC):
         return await self._send_command(client)
 
     async def _send_command(self, client: Client) -> T:
-        """Send the command."""
+        """Send the command.
+
+        If the output can not be parsed, the client gets the stream in step
+        again before the next command, see Client._send_command.
+        """
         command_line = self.build_command()
-        raw_output = await client._send_command(  # noqa: SLF001
+
+        def parse(raw_output: str) -> T:
+            """Raise CommandError for an error line, else parse the output."""
+            command_output = raw_output.split("\r\n")[:-1]
+            LOGGER.debug("Command output: %s", command_output)
+
+            if command_output and is_error_line(
+                command_output[0],
+                command_line,
+                free_text=self.free_text_output,
+            ):
+                raise CommandError(command_output[0])
+
+            return self.parse_output(command_output)
+
+        return await client._send_command(  # noqa: SLF001
             command_line,
+            parse,
             log_command=self.log_command,
         )
-
-        command_output = raw_output.split("\r\n")[:-1]
-        LOGGER.debug("Command output: %s", command_output)
-
-        if command_output and is_error_line(
-            command_output[0],
-            command_line,
-            free_text=self.free_text_output,
-        ):
-            raise CommandError(command_output[0])
-
-        return self.parse_output(command_output)
 
     def build_command(self) -> str:
         """Return the full command string."""
@@ -248,7 +282,7 @@ class PlaylistItemCommand(NoOutputCommand):
 
     def build_command(self) -> str:
         """Return the full command string."""
-        playlist_item = check_no_line_break("playlist_item", self.playlist_item)
+        playlist_item = check_text("playlist_item", self.playlist_item)
         options = "".join(f" :{option}" for option in check_options(self.options))
         return f"{self.prefix} {playlist_item}{options}\n"
 
@@ -761,6 +795,7 @@ class SetTextListValueCommand(SetListValueCommand[str]):
 
     VLC reads the value to the end of the line, but the values of these
     settings have no white space, so a value with white space is refused.
+    A value that is not valid UTF-8 text is also refused.
     """
 
     def format_value(self) -> str:
@@ -769,6 +804,7 @@ class SetTextListValueCommand(SetListValueCommand[str]):
             not isinstance(self.value, str)
             or not self.value
             or any(char.isspace() for char in self.value)
+            or not is_utf8_text(self.value)
         ):
             raise CommandParameterError(
                 f"Invalid {self.parameter} parameter: {_short_repr(self.value)}",
@@ -955,6 +991,8 @@ class Password(Command[PasswordOutput]):
             parsed_output = response.lower()
             if "wrong password" in parsed_output:
                 raise AuthError("Failed to login to VLC.")
+            if response == SHUTDOWN_REPLY:
+                raise ConnectError("VLC is shutting down")
             if "welcome" not in parsed_output:
                 raise CommandError(f"Unexpected password response: {response}")
 
@@ -972,7 +1010,11 @@ class Password(Command[PasswordOutput]):
 
         Close the connection if the login fails for another reason than a wrong
         password, because the stream could then hold the rest of a reply that
-        the next login or command would read.
+        the next login or command would read. After a correct login, the
+        connection is logged in, and the client can send commands.
+
+        Raise ConnectError if VLC replies that it is shutting down, because VLC
+        then closes the connection.
         """
         # Check the password before the prompt is read,
         # so that a refused password does not consume the prompt.
@@ -987,6 +1029,7 @@ class Password(Command[PasswordOutput]):
                 if writer is not None:
                     client._close(writer)  # noqa: SLF001
                 raise
+            client._set_logged_in(writer)  # noqa: SLF001
         return password_output
 
     async def _login(self, client: Client) -> PasswordOutput:
@@ -1209,7 +1252,7 @@ class Shutdown(ClosingCommand):
     """
 
     prefix = "shutdown"
-    reply = "Shutting down."
+    reply = SHUTDOWN_REPLY
 
 
 @dataclass

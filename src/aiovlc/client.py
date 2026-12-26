@@ -6,11 +6,12 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 import contextlib
 import re
+import secrets
 from types import TracebackType
 from typing import Literal, Self
 
 from .const import LOGGER
-from .exceptions import ConnectError, ConnectReadError
+from .exceptions import CommandParseError, ConnectError, ConnectReadError
 from .model.command import (
     Add,
     AudioChannel,
@@ -129,6 +130,8 @@ class Client:
         self._connection_lock = asyncio.Lock()
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
+        # The login state of the current connection.
+        self._logged_in = False
 
     async def __aenter__(self) -> Self:
         """Connect the client with context manager."""
@@ -154,6 +157,14 @@ class Client:
         """
         return self._writer is not None
 
+    @property
+    def logged_in(self) -> bool:
+        """Return True if the current connection is logged in.
+
+        A new connection is not logged in until login succeeds.
+        """
+        return self._logged_in
+
     async def connect(self) -> None:
         """Connect the client.
 
@@ -162,6 +173,7 @@ class Client:
         async with self._connection_lock:
             if (writer := self._writer) is not None:
                 self._close(writer)
+            self._logged_in = False
             try:
                 self._reader, self._writer = await asyncio.wait_for(
                     asyncio.open_connection(
@@ -193,6 +205,16 @@ class Client:
         writer.close()
         if self._writer is writer:
             self._reader = self._writer = None
+            self._logged_in = False
+
+    def _set_logged_in(self, writer: asyncio.StreamWriter | None) -> None:
+        """Set the connection of the writer as logged in.
+
+        Do nothing if the connection is not the current connection, because
+        connect could have made a new connection during the login.
+        """
+        if writer is not None and self._writer is writer:
+            self._logged_in = True
 
     def _error_message(self, action: str, err: OSError) -> str:
         """Return the message for an error of an action.
@@ -247,8 +269,10 @@ class Client:
         LOGGER.debug("Bytes read: %s", read)
         return read
 
-    async def _read_response(self) -> str:
+    async def _read_response(self, end: bytes | None = None) -> str:
         """Read a command response to the prompt at the end of the received data.
+
+        If end is given, read until the received data ends with end instead.
 
         VLC prints file names, URLs and metadata as they are, so a value can
         contain the prompt at the start of a line. No sequence of bytes can show
@@ -258,9 +282,13 @@ class Client:
         alone, or ends with a line break and the prompt.
 
         The limit: if the network splits a response exactly after a prompt at
-        the start of a line in a value, the response ends early, and the next
-        commands get the wrong responses. VLC sends a response in one write, so
-        this needs a split at one exact byte of a long response.
+        the start of a line in a value, the response ends early, and the rest of
+        it stays in the stream. VLC sends a response in one write, so this needs
+        a split at one exact byte of a long response. If the response that ended
+        early, or the rest that the next command reads, can not be parsed, the
+        client gets the stream in step again, see _sync. Commands with free text
+        output, as get_title and info, and commands without output can accept a
+        response that ended early.
         """
         data = b""
 
@@ -284,7 +312,11 @@ class Client:
                     # Remove the telnet commands before the test,
                     # because they can be between the line break and the prompt.
                     response = TELNET_COMMAND.sub(b"", data)
-                    if response == prompt or response.endswith(line_break_prompt):
+                    if (
+                        response.endswith(end)
+                        if end is not None
+                        else response == prompt or response.endswith(line_break_prompt)
+                    ):
                         # Decode the full response, because a part can end
                         # in the middle of a character.
                         return response.decode("utf-8", errors="replace")
@@ -327,13 +359,18 @@ class Client:
         """Write a command to the connection.
 
         Close the connection if the write fails, times out or is cancelled.
+        A command that can not be encoded as UTF-8, for example a text with a
+        lone surrogate, raises UnicodeEncodeError before anything is written.
+        A direct call then keeps the connection open. The commands check their
+        text parameters before they are sent.
         """
         if (writer := self._writer) is None:
             raise ConnectError("Client is not connected")
 
+        data = command.encode("utf-8")
         try:
             try:
-                writer.write(command.encode("utf-8"))
+                writer.write(data)
                 await asyncio.wait_for(writer.drain(), timeout=self.timeout)
             except BaseException:
                 self._close(writer)
@@ -341,19 +378,32 @@ class Client:
         except OSError as err:
             raise ConnectError(self._error_message("Failed to write", err)) from err
 
-    async def _send_command(self, command: str, *, log_command: bool = True) -> str:
-        """Send one command and return the full response, with the prompt.
+    async def _send_command[T](
+        self,
+        command: str,
+        parse: Callable[[str], T],
+        *,
+        log_command: bool = True,
+    ) -> T:
+        """Send one command and return the parsed response.
 
         The response is read to the prompt at the end of the received data,
-        see _read_response.
+        see _read_response, and parsed with parse under the command lock.
 
         Close the connection if the command fails before the response is read,
         because the rest of the response would stay in the stream.
+
+        If parse raises CommandParseError, the response could be cut, or be the
+        rest of another response, so the stream could be out of step. Then get
+        the stream in step again before the next command is sent, see _sync.
 
         The command is for the connection that the client has when the command
         is called. If connect() makes a new connection while the command waits
         for its turn, the command is not sent, because the new connection is not
         logged in yet. VLC would read the command as a password.
+
+        Raise ConnectError if the connection is not logged in, and keep the
+        connection, so that login can still be done.
         """
         if (writer := self._writer) is None:
             raise ConnectError("Client is not connected")
@@ -364,6 +414,8 @@ class Client:
                 raise ConnectError(
                     "Client connection was replaced while the command waited",
                 )
+            if not self._logged_in:
+                raise ConnectError("Client is not logged in")
             if log_command:
                 LOGGER.debug("Sending command: %s", command.strip())
             try:
@@ -372,7 +424,36 @@ class Client:
             except BaseException:
                 self._close(writer)
                 raise
-        return response
+            try:
+                return parse(response)
+            except CommandParseError:
+                await self._sync(writer)
+                raise
+
+    async def _sync(self, writer: asyncio.StreamWriter) -> None:
+        """Get the stream in step again after output that can not be parsed.
+
+        Send an unknown command with a random name, and drop the received data
+        up to the reply of VLC for it. The rest of a response that ended early
+        is then dropped too. Close the connection if the sync fails, if the
+        dropped data is larger than the response size limit, or if the
+        connection was replaced. The caller holds the command lock.
+        """
+        if self._writer is not writer:
+            self._close(writer)
+            return
+        name = f"aiovlc-sync-{secrets.token_hex(8)}"
+        reply = f"Unknown command `{name}'. Type `help' for help.\r\n{PROMPT}"
+        LOGGER.debug("Sending sync command: %s", name)
+        try:
+            await self.write(f"{name}\n")
+            await self._read_response(reply.encode("utf-8"))
+        except Exception as err:  # noqa: BLE001
+            LOGGER.debug("Failed to sync, the connection is closed: %s", err)
+            self._close(writer)
+        except BaseException:
+            self._close(writer)
+            raise
 
     async def _send_closing_command(self, command: str) -> str:
         """Send a command after which VLC closes the connection.
@@ -385,7 +466,8 @@ class Client:
         Close the connection, also when the command fails. The client is then
         not connected, as after disconnect, and connect works again. Raise
         ConnectError if the connection ends with no reply, or if the client
-        connection is closed or replaced during the read.
+        connection is closed or replaced during the read. Raise ConnectError
+        and keep the connection if the connection is not logged in.
 
         The write, the read and the wait for the close each have the timeout.
         """
@@ -398,6 +480,8 @@ class Client:
                 raise ConnectError(
                     "Client connection was replaced while the command waited",
                 )
+            if not self._logged_in:
+                raise ConnectError("Client is not logged in")
             LOGGER.debug("Sending command: %s", command.strip())
             try:
                 await self.write(command)
