@@ -51,6 +51,8 @@ CONTRACT_CASES: dict[str, list[str]] = {
         "voldown 1",
         "voldown 2",
         "sort id",
+        "title 1",
+        "chapter 1",
         "random on",
         "random off",
         "repeat on",
