@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 from types import TracebackType
 from typing import Literal, Self
 
@@ -37,7 +38,16 @@ from .model.command import (
     VolumeOutput,
 )
 
-IAC = bytes([255])  # "Interpret As Command"
+# A telnet echo option command: IAC ("Interpret As Command"), then a negotiation
+# byte (0xFB or 0xFC), then the echo option byte 0x01. VLC sends only these two:
+# ff fb 01 after the password prompt and ff fc 01 before the welcome line.
+# VLC does not escape a 0xFF byte in its output, so the same three bytes in a
+# file name are removed too. A file name with the control byte 0x01 is unusual.
+# The removed bytes are never a space, a ">" or a line break, but a removal at
+# the start of a line, or between a "\r" and a "\n", can put the prompt at the
+# start of a line, with the same result as a value line that starts with the
+# prompt.
+TELNET_COMMAND = re.compile(rb"\xff[\xfb\xfc]\x01")
 TERMINATOR = "\n"
 PROMPT = "> "
 
@@ -140,6 +150,9 @@ class Client:
         """Return a decoded message.
 
         Close the connection if the read fails, times out or is cancelled.
+        The telnet echo option commands are removed. A byte that is not valid
+        UTF-8 becomes the replacement character U+FFFD, so such a value can not
+        be sent back to VLC as it is.
         """
         reader, writer = self._reader, self._writer
         if reader is None or writer is None:
@@ -163,10 +176,10 @@ class Client:
 
         LOGGER.debug("Bytes read: %s", read)
 
-        # Drop IAC command and read again.
-        if IAC in read:
-            return await self.read(read_until)
-        return read.decode("utf-8")
+        # VLC prints file names and metadata as they are, so the output can
+        # contain bytes that are not UTF-8, also a lone 0xFF byte.
+        # Remove only full telnet commands and replace the invalid bytes.
+        return TELNET_COMMAND.sub(b"", read).decode("utf-8", errors="replace")
 
     async def write(self, command: str) -> None:
         """Write a command to the connection.
