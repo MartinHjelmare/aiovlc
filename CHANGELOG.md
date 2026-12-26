@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.15.0 (2026-12-26)
+
+### Features
+
+- Add logout and shutdown commands ([#426](https://github.com/MartinHjelmare/aiovlc/pull/426),
+  [`3bad053`](https://github.com/MartinHjelmare/aiovlc/commit/3bad053468d44322deda77e6a6b1947a0cc341b2))
+
+
 ## v0.14.0 (2026-12-26)
 
 ### Bug Fixes
