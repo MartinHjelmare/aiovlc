@@ -129,6 +129,8 @@ class Client:
         self._connection_lock = asyncio.Lock()
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
+        # The login state of the current connection.
+        self._logged_in = False
 
     async def __aenter__(self) -> Self:
         """Connect the client with context manager."""
@@ -154,6 +156,14 @@ class Client:
         """
         return self._writer is not None
 
+    @property
+    def logged_in(self) -> bool:
+        """Return True if the current connection is logged in.
+
+        A new connection is not logged in until login succeeds.
+        """
+        return self._logged_in
+
     async def connect(self) -> None:
         """Connect the client.
 
@@ -162,6 +172,7 @@ class Client:
         async with self._connection_lock:
             if (writer := self._writer) is not None:
                 self._close(writer)
+            self._logged_in = False
             try:
                 self._reader, self._writer = await asyncio.wait_for(
                     asyncio.open_connection(
@@ -193,6 +204,16 @@ class Client:
         writer.close()
         if self._writer is writer:
             self._reader = self._writer = None
+            self._logged_in = False
+
+    def _set_logged_in(self, writer: asyncio.StreamWriter | None) -> None:
+        """Set the connection of the writer as logged in.
+
+        Do nothing if the connection is not the current connection, because
+        connect could have made a new connection during the login.
+        """
+        if writer is not None and self._writer is writer:
+            self._logged_in = True
 
     def _error_message(self, action: str, err: OSError) -> str:
         """Return the message for an error of an action.
@@ -359,6 +380,9 @@ class Client:
         is called. If connect() makes a new connection while the command waits
         for its turn, the command is not sent, because the new connection is not
         logged in yet. VLC would read the command as a password.
+
+        Raise ConnectError if the connection is not logged in, and keep the
+        connection, so that login can still be done.
         """
         if (writer := self._writer) is None:
             raise ConnectError("Client is not connected")
@@ -369,6 +393,8 @@ class Client:
                 raise ConnectError(
                     "Client connection was replaced while the command waited",
                 )
+            if not self._logged_in:
+                raise ConnectError("Client is not logged in")
             if log_command:
                 LOGGER.debug("Sending command: %s", command.strip())
             try:
@@ -390,7 +416,8 @@ class Client:
         Close the connection, also when the command fails. The client is then
         not connected, as after disconnect, and connect works again. Raise
         ConnectError if the connection ends with no reply, or if the client
-        connection is closed or replaced during the read.
+        connection is closed or replaced during the read. Raise ConnectError
+        and keep the connection if the connection is not logged in.
 
         The write, the read and the wait for the close each have the timeout.
         """
@@ -403,6 +430,8 @@ class Client:
                 raise ConnectError(
                     "Client connection was replaced while the command waited",
                 )
+            if not self._logged_in:
+                raise ConnectError("Client is not logged in")
             LOGGER.debug("Sending command: %s", command.strip())
             try:
                 await self.write(command)

@@ -1043,6 +1043,62 @@ async def test_password_command_connection_closed(
         await client_connected.login()
 
 
+async def test_password_command_logs_in(
+    transport: AsyncMock,
+    client: Client,
+) -> None:
+    """Test that a correct login logs in the connection."""
+    mock_reader, _ = transport.return_value
+    mock_reader.readuntil.side_effect = [
+        b"VLC media player 3.0.9.2 Vetinari\nPassword: ",
+        b"\xff\xfb\x01\xff\xfc\x01\r\n",
+        b"Welcome, Master\r\n",
+        b"> ",
+    ]
+    await client.connect()
+
+    assert not client.logged_in
+    await client.login()
+    assert client.logged_in
+
+
+async def test_password_command_connection_replaced(
+    transport: AsyncMock,
+    client: Client,
+) -> None:
+    """Test that a login does not log in a connection made during the login."""
+    old_reader, _ = transport.return_value
+    new_reader = AsyncMock(spec=asyncio.StreamReader)
+    new_writer = AsyncMock(spec=asyncio.StreamWriter)
+    prompt_read_started = asyncio.Event()
+    replaced = asyncio.Event()
+
+    login_lines = [
+        b"VLC media player 3.0.9.2 Vetinari\nPassword: ",
+        b"\xff\xfb\x01\xff\xfc\x01\r\n",
+        b"Welcome, Master\r\n",
+    ]
+
+    async def readuntil(_separator: bytes) -> bytes:
+        if login_lines:
+            return login_lines.pop(0)
+        prompt_read_started.set()
+        await replaced.wait()
+        return b"> "
+
+    old_reader.readuntil.side_effect = readuntil
+    await client.connect()
+    login_task = asyncio.create_task(client.login())
+    await prompt_read_started.wait()
+    transport.return_value = (new_reader, new_writer)
+    await client.connect()
+    replaced.set()
+
+    assert (await login_task).response == "Welcome, Master"
+    assert client.connected
+    assert not client.logged_in
+
+
 def test_password_parse_empty_output() -> None:
     """Test the password command with empty output."""
     with pytest.raises(CommandError, match="Empty password response"):

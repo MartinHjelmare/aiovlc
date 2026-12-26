@@ -45,8 +45,12 @@ async def client_fixture(transport: tuple[AsyncMock, AsyncMock]) -> Client:  # n
 
 @pytest.fixture(name="client_connected")
 async def client_connected_fixture(client: Client) -> Client:
-    """Mock a connected client."""
+    """Mock a connected client that can send commands.
+
+    The mocked stream has no login, so the client is set as logged in.
+    """
     await client.connect()
+    client._set_logged_in(client._writer)  # noqa: SLF001
     return client
 
 

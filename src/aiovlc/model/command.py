@@ -1002,7 +1002,8 @@ class Password(Command[PasswordOutput]):
 
         Close the connection if the login fails for another reason than a wrong
         password, because the stream could then hold the rest of a reply that
-        the next login or command would read.
+        the next login or command would read. After a correct login, the
+        connection is logged in, and the client can send commands.
 
         Raise ConnectError if VLC replies that it is shutting down, because VLC
         then closes the connection.
@@ -1020,6 +1021,7 @@ class Password(Command[PasswordOutput]):
                 if writer is not None:
                     client._close(writer)  # noqa: SLF001
                 raise
+            client._set_logged_in(writer)  # noqa: SLF001
         return password_output
 
     async def _login(self, client: Client) -> PasswordOutput:
