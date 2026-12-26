@@ -34,6 +34,7 @@ CONTRACT_CASES: dict[str, list[str]] = {
         "{password}",
         "volume 300",
         "seek 1",
+        "sort id",
         "random on",
         "random off",
         "repeat on",

@@ -31,6 +31,8 @@ from .model.command import (
     Repeat,
     Seek,
     SetVolume,
+    Sort,
+    SortKey,
     Status,
     StatusOutput,
     Stop,
@@ -301,6 +303,10 @@ class Client:
     async def set_volume(self, volume: int) -> None:
         """Send the volume command with a parameter to set volume."""
         await SetVolume(volume).send(self)
+
+    async def sort(self, key: SortKey) -> None:
+        """Send the sort command to sort the playlist by the key."""
+        await Sort(key).send(self)
 
     async def status(self) -> StatusOutput:
         """Send the status command."""
