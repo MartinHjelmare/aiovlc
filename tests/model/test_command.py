@@ -1062,41 +1062,100 @@ async def test_password_command_logs_in(
     assert client.logged_in
 
 
+LOGIN_READS = [
+    b"VLC media player 3.0.9.2 Vetinari\nPassword: ",
+    b"\xff\xfb\x01\xff\xfc\x01\r\n",
+    b"Welcome, Master\r\n",
+    b"> ",
+]
+
+
+@pytest.mark.parametrize(
+    ("replace_on_read", "replace_on_write", "old_write_count"),
+    [
+        (0, False, 0),
+        (None, True, 1),
+        (1, False, 1),
+        (2, False, 1),
+        (3, False, 1),
+    ],
+    ids=["password prompt", "password", "empty line", "reply", "command prompt"],
+)
 async def test_password_command_connection_replaced(
     transport: AsyncMock,
-    client: Client,
+    client_connected: Client,
+    replace_on_read: int | None,
+    replace_on_write: bool,  # noqa: FBT001
+    old_write_count: int,
 ) -> None:
-    """Test that a login does not log in a connection made during the login."""
-    old_reader, _ = transport.return_value
+    """Test that a login stops when connect replaces the connection during it."""
+    old_reader, old_writer = transport.return_value
     new_reader = AsyncMock(spec=asyncio.StreamReader)
     new_writer = AsyncMock(spec=asyncio.StreamWriter)
-    prompt_read_started = asyncio.Event()
-    replaced = asyncio.Event()
+    reads = iter(LOGIN_READS)
+    read_count = 0
 
-    login_lines = [
-        b"VLC media player 3.0.9.2 Vetinari\nPassword: ",
-        b"\xff\xfb\x01\xff\xfc\x01\r\n",
-        b"Welcome, Master\r\n",
-    ]
+    async def replace_connection() -> None:
+        transport.return_value = (new_reader, new_writer)
+        await client_connected.connect()
 
     async def readuntil(_separator: bytes) -> bytes:
-        if login_lines:
-            return login_lines.pop(0)
-        prompt_read_started.set()
-        await replaced.wait()
-        return b"> "
+        nonlocal read_count
+        read = next(reads)
+        if read_count == replace_on_read:
+            await replace_connection()
+        read_count += 1
+        return read
+
+    async def drain() -> None:
+        if replace_on_write:
+            await replace_connection()
 
     old_reader.readuntil.side_effect = readuntil
-    await client.connect()
-    login_task = asyncio.create_task(client.login())
-    await prompt_read_started.wait()
-    transport.return_value = (new_reader, new_writer)
-    await client.connect()
-    replaced.set()
+    old_writer.drain.side_effect = drain
 
-    assert (await login_task).response == "Welcome, Master"
-    assert client.connected
-    assert not client.logged_in
+    with pytest.raises(ConnectError) as err:
+        await client_connected.login()
+
+    assert str(err.value) == (
+        "Client connection was closed or replaced during the login"
+    )
+    assert old_writer.write.call_count == old_write_count
+    assert old_writer.close.call_count >= 1
+    assert new_writer.write.call_count == 0
+    assert new_writer.close.call_count == 0
+    assert new_reader.readuntil.call_count == 0
+    assert new_reader.read.call_count == 0
+    assert client_connected.connected
+    assert not client_connected.logged_in
+
+
+async def test_password_command_disconnected(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test that a login stops when disconnect closes the connection during it."""
+    mock_reader, mock_writer = transport.return_value
+    reads = iter(LOGIN_READS)
+
+    async def readuntil(_separator: bytes) -> bytes:
+        read = next(reads)
+        if read.startswith(b"Welcome"):
+            await client_connected.disconnect()
+        return read
+
+    mock_reader.readuntil.side_effect = readuntil
+
+    with pytest.raises(ConnectError) as err:
+        await client_connected.login()
+
+    assert str(err.value) == (
+        "Client connection was closed or replaced during the login"
+    )
+    assert mock_writer.write.call_count == 1
+    assert mock_reader.readuntil.call_count == 3
+    assert not client_connected.connected
+    assert not client_connected.logged_in
 
 
 def test_password_parse_empty_output() -> None:

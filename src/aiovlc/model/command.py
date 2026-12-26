@@ -20,6 +20,8 @@ from aiovlc.exceptions import (
 )
 
 if TYPE_CHECKING:
+    import asyncio
+
     from aiovlc.client import Client
 
 DEFAULT_COMMAND_READ_TERMINATOR = "> "
@@ -1008,10 +1010,18 @@ class Password(Command[PasswordOutput]):
         wrong password, the new password prompt stays in the stream for the next
         login.
 
+        The login is for the connection that the client has when login is
+        called. connect() and disconnect() do not wait for the command lock. If
+        one of them replaces or closes the connection while the login waits for
+        its turn or during the login, raise ConnectError and do no more steps,
+        so that the password is not written to a new connection and its replies
+        are not read.
+
         Close the connection if the login fails for another reason than a wrong
         password, because the stream could then hold the rest of a reply that
-        the next login or command would read. After a correct login, the
-        connection is logged in, and the client can send commands.
+        the next login or command would read. A new connection stays open.
+        After a correct login, the connection is logged in, and the client can
+        send commands.
 
         Raise ConnectError if VLC replies that it is shutting down, because VLC
         then closes the connection.
@@ -1019,26 +1029,50 @@ class Password(Command[PasswordOutput]):
         # Check the password before the prompt is read,
         # so that a refused password does not consume the prompt.
         check_password(self.password)
+        if (writer := client._writer) is None:  # noqa: SLF001
+            raise ConnectError("Client is not connected")
         async with client.command_lock:
-            writer = client._writer  # noqa: SLF001
+            if client._writer is None:  # noqa: SLF001
+                raise ConnectError("Client is not connected")
+            if client._writer is not writer:  # noqa: SLF001
+                raise ConnectError(
+                    "Client connection was replaced while the login waited",
+                )
             try:
-                password_output = await self._login(client)
+                password_output = await self._login(client, writer)
             except AuthError:
                 raise
             except BaseException:
-                if writer is not None:
-                    client._close(writer)  # noqa: SLF001
+                client._close(writer)  # noqa: SLF001
                 raise
-            client._set_logged_in(writer)  # noqa: SLF001
+            client._set_logged_in()  # noqa: SLF001
         return password_output
 
-    async def _login(self, client: Client) -> PasswordOutput:
-        """Read the prompt, write the password and read the response."""
+    async def _login(
+        self,
+        client: Client,
+        writer: asyncio.StreamWriter,
+    ) -> PasswordOutput:
+        """Read the prompt, write the password and read the response.
+
+        Check after each step that the client has the same connection.
+        """
+
+        def check_connection() -> None:
+            """Raise ConnectError if the connection of the login is not current."""
+            if client._writer is not writer:  # noqa: SLF001
+                raise ConnectError(
+                    "Client connection was closed or replaced during the login",
+                )
+
         await client.read("Password: ")
+        check_connection()
         await client.write(self.build_command())
+        check_connection()
         response = ""
         while not response.strip():
             response = await client.read(self.read_terminator)
+            check_connection()
         password_output = self.parse_output([response.rstrip("\r\n")])
         if DEFAULT_COMMAND_READ_TERMINATOR in password_output.response:
             # Older VLC versions put the command prompt on the welcome line.
@@ -1047,6 +1081,7 @@ class Password(Command[PasswordOutput]):
             )
         else:
             await client.read(DEFAULT_COMMAND_READ_TERMINATOR)
+            check_connection()
         return password_output
 
 
