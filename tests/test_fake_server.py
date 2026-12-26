@@ -51,6 +51,8 @@ CONTRACT_CASES: dict[str, list[str]] = {
         "voldown 1",
         "voldown 2",
         "sort id",
+        "rate 2",
+        "rate 0.5",
         "random on",
         "random off",
         "repeat on",
@@ -75,7 +77,7 @@ CONTRACT_CASES: dict[str, list[str]] = {
     ],
 }
 
-RESET_LINES = ["clear", "stop", "random off", "repeat off", "loop off"]
+RESET_LINES = ["clear", "stop", "normal", "random off", "repeat off", "loop off"]
 
 
 async def _read_response(

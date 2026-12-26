@@ -1164,6 +1164,84 @@ async def test_seek_percent_command_error(
     assert mock_writer.write.call_count == 0
 
 
+@pytest.mark.parametrize(
+    "command",
+    ["faster", "fastforward", "frame", "normal", "rewind", "slower"],
+)
+async def test_rate_and_frame_commands(
+    transport: AsyncMock,
+    client_connected: Client,
+    command: str,
+) -> None:
+    """Test the playback rate and frame commands without a parameter."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    assert await getattr(client_connected, command)() is None
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(f"{command}\n".encode())
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("rate", "command"),
+    [
+        (2, b"rate 2\n"),
+        (0.5, b"rate 0.5\n"),
+        (1.0, b"rate 1\n"),
+        (1.25, b"rate 1.25\n"),
+        ("1.5", b"rate 1.5\n"),
+        (1e-3, b"rate 0.001\n"),
+        (1e20, b"rate 100000000000000000000\n"),
+    ],
+)
+async def test_set_rate_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    rate: Any,
+    command: bytes,
+) -> None:
+    """Test the set rate command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.set_rate(rate)
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(command)
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("rate", "error_message"),
+    [
+        ("fast", "Invalid rate parameter: 'fast'"),
+        ("2\nshutdown", "Invalid rate parameter: '2\\nshutdown'"),
+        (None, "Invalid rate parameter: None"),
+        (0, "Parameter rate must be a finite number above 0: 0.0"),
+        (-1, "Parameter rate must be a finite number above 0: -1.0"),
+        (float("inf"), "Parameter rate must be a finite number above 0: inf"),
+        (float("nan"), "Parameter rate must be a finite number above 0: nan"),
+    ],
+)
+async def test_set_rate_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    rate: Any,
+    error_message: str,
+) -> None:
+    """Test the set rate command errors."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.set_rate(rate)
+
+    assert str(err.value) == error_message
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.write.call_count == 0
+
+
 @pytest.mark.parametrize("volume", [0, 300, 500])
 async def test_set_volume_command(
     transport: AsyncMock,

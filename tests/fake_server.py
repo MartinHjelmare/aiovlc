@@ -28,6 +28,12 @@ DEFAULT_RESPONSES = {
         b"Error in `enqueue' lua/intf/cli.lua:185: bad argument #1 to 'gmatch' "
         b"(string expected, got nil)\r\n"
     ),
+    "faster": b"",
+    "fastforward": b"",
+    "frame": (
+        b"Error in `frame' lua/intf/cli.lua:516: bad argument #1 to "
+        b"'trigger_callback' (vlc_object expected, got nil)\r\n"
+    ),
     "get_length": b"\r\n",
     "get_time": b"\r\n",
     "get_title": b"\r\n",
@@ -35,12 +41,19 @@ DEFAULT_RESPONSES = {
     "is_playing": b"0\r\n",
     "loop": b"",
     "next": b"",
+    "normal": b"",
     "pause": b"",
     "play": b"",
     "prev": b"",
     "random": b"",
+    "rate": (
+        b"Error in `rate' lua/modules/common.lua:52: bad argument #1 to 'match' "
+        b"(string expected, got nil)\r\n"
+    ),
     "repeat": b"",
+    "rewind": b"",
     "seek": b"",
+    "slower": b"",
     "sort": (
         b"Valid sort keys are: id, title, artist, genre, random, duration, album.\r\n"
     ),
