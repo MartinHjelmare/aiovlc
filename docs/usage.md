@@ -6,8 +6,7 @@ Here's an example of how to use the library to connect to a VLC instance:
 import asyncio
 import logging
 
-from aiovlc.client import Client
-from aiovlc.exceptions import AIOVLCError
+from aiovlc import AIOVLCError, Client
 from aiovlc.model.command import Info, Status
 
 LOGGER = logging.getLogger("aiovlc")
