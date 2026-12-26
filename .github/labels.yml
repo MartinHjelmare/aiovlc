@@ -49,12 +49,6 @@
 - name: hacktoberfest
   color: ffa663
   description: Good issues for Hacktoberfest
-- name: answered
-  color: 0ee2b6
-  description: Automatically closes as answered after a delay
-- name: waiting
-  color: 5f7972
-  description: Automatically closes if no answer after a delay
 - name: fund
   color: 0E8A16
   description: Add a section linking to polar.sh for funding the issue.
