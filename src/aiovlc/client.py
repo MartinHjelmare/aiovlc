@@ -60,7 +60,7 @@ class Client:
         password: str,
         host: str = "localhost",
         port: int = 4212,
-        timeout: int = 10,
+        timeout: float = 10,
     ) -> None:
         """Set up the client client."""
         self.host = host
