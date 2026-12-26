@@ -17,6 +17,7 @@ from aiovlc.client import MAX_RESPONSE_SIZE, Client
 from aiovlc.exceptions import (
     AuthError,
     CommandError,
+    CommandParameterError,
     CommandParseError,
     ConnectError,
     ConnectReadError,
@@ -316,6 +317,21 @@ async def test_login_concurrent_with_command(
 
     assert output.response == "Welcome, Master"
     assert status.state == "stopped"
+    assert fake_server.commands == ["status"]
+
+
+async def test_command_not_utf8(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test a refused text parameter sends nothing and keeps the connection."""
+    client = stream_client_logged_in
+
+    with pytest.raises(CommandParameterError):
+        await client.add("/media/\udcff.mp3")
+
+    assert client.connected
+    assert (await client.status()).state == "stopped"
     assert fake_server.commands == ["status"]
 
 
@@ -1646,6 +1662,20 @@ async def test_write_timeout(transport: AsyncMock, client: Client) -> None:
     assert str(err.value) == "Failed to write: timed out after 10 seconds"
     assert not client.connected
     assert mock_writer.close.call_count == 1
+
+
+async def test_write_not_utf8(transport: AsyncMock, client: Client) -> None:
+    """Test that a command that is not valid UTF-8 does not close the connection."""
+    mock_writer: AsyncMock = transport.return_value[1]
+
+    await client.connect()
+
+    with pytest.raises(UnicodeEncodeError):
+        await client.write("add /media/\udcff.mp3\n")
+
+    assert client.connected
+    assert mock_writer.write.call_count == 0
+    assert mock_writer.close.call_count == 0
 
 
 async def test_write_cancelled(transport: AsyncMock, client: Client) -> None:

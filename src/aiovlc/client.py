@@ -327,13 +327,18 @@ class Client:
         """Write a command to the connection.
 
         Close the connection if the write fails, times out or is cancelled.
+        A command that can not be encoded as UTF-8, for example a text with a
+        lone surrogate, raises UnicodeEncodeError before anything is written.
+        A direct call then keeps the connection open. The commands check their
+        text parameters before they are sent.
         """
         if (writer := self._writer) is None:
             raise ConnectError("Client is not connected")
 
+        data = command.encode("utf-8")
         try:
             try:
-                writer.write(command.encode("utf-8"))
+                writer.write(data)
                 await asyncio.wait_for(writer.drain(), timeout=self.timeout)
             except BaseException:
                 self._close(writer)
