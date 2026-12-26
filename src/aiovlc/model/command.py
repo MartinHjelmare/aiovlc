@@ -417,7 +417,13 @@ class Seek(Command[None]):
 
     def build_command(self) -> str:
         """Return the full command string."""
-        return f"{self.prefix} {self.seconds}\n"
+        try:
+            seconds = int(self.seconds)
+        except (OverflowError, TypeError, ValueError) as err:
+            raise CommandParameterError(
+                f"Invalid seconds parameter: {self.seconds!r}",
+            ) from err
+        return f"{self.prefix} {seconds}\n"
 
 
 @dataclass

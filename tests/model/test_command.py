@@ -754,6 +754,47 @@ async def test_loop_command_error(
     assert mock_writer.write.call_count == 0
 
 
+async def test_seek_command(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test the seek command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.seek(10)
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"seek 10\n")
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("seconds", "error_message"),
+    [
+        ("10\nshutdown", "Invalid seconds parameter: '10\\nshutdown'"),
+        ("abc", "Invalid seconds parameter: 'abc'"),
+        (None, "Invalid seconds parameter: None"),
+        (float("inf"), "Invalid seconds parameter: inf"),
+    ],
+)
+async def test_seek_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    seconds: Any,
+    error_message: str,
+) -> None:
+    """Test the seek command errors."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.seek(seconds)
+
+    assert str(err.value) == error_message
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.write.call_count == 0
+
+
 @pytest.mark.parametrize("volume", [0, 300, 500])
 async def test_set_volume_command(
     transport: AsyncMock,
