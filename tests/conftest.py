@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, Generator
-import contextlib
 from unittest.mock import AsyncMock, patch
 import wave
 
@@ -58,9 +57,7 @@ async def stream_client_fixture(fake_server: FakeVLCServer) -> AsyncGenerator[Cl
         timeout=1,
     )
     yield client
-    # A client that was never connected raises RuntimeError.
-    with contextlib.suppress(RuntimeError):
-        await client.disconnect()
+    await client.disconnect()
 
 
 @pytest.fixture(name="stream_client_logged_in")

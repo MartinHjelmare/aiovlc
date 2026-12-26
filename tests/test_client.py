@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 from pathlib import Path
 from unittest.mock import AsyncMock, call
 from urllib.parse import unquote
@@ -68,6 +69,20 @@ async def test_client_disconnect_failure(transport: AsyncMock, client: Client) -
     assert mock_writer.wait_closed.call_count == 1
 
 
+async def test_client_disconnect_timeout(transport: AsyncMock) -> None:
+    """Test that disconnect does not wait longer than the timeout."""
+    mock_writer: AsyncMock = transport.return_value[1]
+    mock_writer.wait_closed.side_effect = asyncio.Event().wait
+    client = Client("test-password", timeout=0.01)  # ty: ignore[invalid-argument-type]
+
+    await client.connect()
+    async with asyncio.timeout(1):
+        await client.disconnect()
+
+    assert not client.connected
+    assert mock_writer.close.call_count == 1
+
+
 async def test_client_read_write(transport: AsyncMock, client: Client) -> None:
     """Test the client transport read and write."""
     mock_reader: AsyncMock = transport.return_value[0]
@@ -96,7 +111,7 @@ async def test_client_read_write(transport: AsyncMock, client: Client) -> None:
 
 
 async def test_client_read_failure(transport: AsyncMock, client: Client) -> None:
-    """Test the client transport read failure."""
+    """Test that a read failure raises an error and closes the connection."""
     mock_reader: AsyncMock = transport.return_value[0]
     mock_writer: AsyncMock = transport.return_value[1]
 
@@ -111,7 +126,10 @@ async def test_client_read_failure(transport: AsyncMock, client: Client) -> None
         await client.read()
 
     assert str(err.value) == "Failed to read: Boom."
+    assert not client.connected
+    assert mock_writer.close.call_count == 1
 
+    await client.connect()
     mock_reader.readuntil.side_effect = asyncio.IncompleteReadError(
         partial=b"partial_test",
         expected=20,
@@ -125,22 +143,28 @@ async def test_client_read_failure(transport: AsyncMock, client: Client) -> None
         "Partial bytes read: b'partial_test'"
     )
     assert err.value.partial_bytes == b"partial_test"
+    assert not client.connected
+    assert mock_writer.close.call_count == 2
 
+    await client.connect()
     mock_reader.readuntil.side_effect = OSError("Boom")
 
     with pytest.raises(ConnectError) as connect_error:
         await client.read()
 
     assert str(connect_error.value) == "Failed to read: Boom"
+    assert not client.connected
+    assert mock_writer.close.call_count == 3
 
+    # The connection is already closed.
     await client.disconnect()
 
-    assert mock_writer.close.call_count == 1
-    assert mock_writer.wait_closed.call_count == 1
+    assert mock_writer.close.call_count == 3
+    assert mock_writer.wait_closed.call_count == 0
 
 
 async def test_client_write_failure(transport: AsyncMock, client: Client) -> None:
-    """Test the client transport write failure."""
+    """Test that a write failure raises an error and closes the connection."""
     mock_reader: AsyncMock = transport.return_value[0]
     mock_writer: AsyncMock = transport.return_value[1]
     bytes_message = b"test\n"
@@ -159,11 +183,14 @@ async def test_client_write_failure(transport: AsyncMock, client: Client) -> Non
         await client.write(read)
 
     assert str(err.value) == "Failed to write: Boom"
+    assert not client.connected
+    assert mock_writer.close.call_count == 1
 
+    # The connection is already closed.
     await client.disconnect()
 
     assert mock_writer.close.call_count == 1
-    assert mock_writer.wait_closed.call_count == 1
+    assert mock_writer.wait_closed.call_count == 0
 
 
 async def test_login(stream_client: Client) -> None:
@@ -455,3 +482,347 @@ async def test_concurrent_commands(
     assert length.length == 120
     assert time.time == 12
     assert status.state == "stopped"
+
+
+async def test_response_timeout_closes_connection(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a response timeout closes the connection.
+
+    The late response must not be read by the next command.
+    """
+    client = stream_client_logged_in
+    client.timeout = 0.05  # ty: ignore[invalid-assignment]
+    fake_server.responses |= {"get_length": b"120\r\n", "get_time": b"12\r\n"}
+    fake_server.delays["status"] = 0.2
+
+    with pytest.raises(
+        ConnectError,
+        match=r"^Failed to read: timed out after 0\.05 seconds$",
+    ):
+        await client.status()
+
+    assert not client.connected
+    await fake_server.wait_for(lambda: fake_server.open_connections == 0)
+
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await client.get_length()
+
+    client.timeout = 1
+    del fake_server.delays["status"]
+    await client.connect()
+    await client.login()
+
+    assert client.connected
+    assert (await client.status()).state == "stopped"
+    assert (await client.get_length()).length == 120
+    assert (await client.get_time()).time == 12
+
+
+async def test_cancelled_command_closes_connection(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a command cancelled after the write closes the connection."""
+    client = stream_client_logged_in
+    fake_server.responses |= {"get_length": b"120\r\n"}
+    fake_server.delays["status"] = 0.2
+
+    task = asyncio.create_task(client.status())
+    await fake_server.wait_for(lambda: fake_server.commands == ["status"])
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert not client.connected
+    await fake_server.wait_for(lambda: fake_server.open_connections == 0)
+
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await client.get_length()
+
+    del fake_server.delays["status"]
+    await client.connect()
+    await client.login()
+
+    assert (await client.get_length()).length == 120
+
+
+async def test_command_waiting_for_lock_cancelled(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a command cancelled before the write keeps the connection."""
+    client = stream_client_logged_in
+    fake_server.delays["status"] = 0.1
+
+    status_task = asyncio.create_task(client.status())
+    volume_task = asyncio.create_task(client.volume())
+    await fake_server.wait_for(lambda: fake_server.commands == ["status"])
+    volume_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await volume_task
+
+    assert (await status_task).state == "stopped"
+    assert client.connected
+    assert (await client.volume()).audio_volume == 0
+    assert fake_server.commands == ["status", "volume"]
+
+
+async def test_server_closes_connection_closes_client(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a connection closed by the server closes the client."""
+    fake_server.close_on.add("status")
+
+    with pytest.raises(ConnectReadError):
+        await stream_client_logged_in.status()
+
+    assert not stream_client_logged_in.connected
+
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await stream_client_logged_in.status()
+
+
+async def test_connect_twice_closes_first_connection(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that connect on a connected client closes the first connection."""
+    await stream_client.connect()
+    await fake_server.wait_for(lambda: fake_server.open_connections == 1)
+    # Keep a reference, so that garbage collection does not close it.
+    first_writer = stream_client._writer  # noqa: SLF001
+    assert first_writer is not None
+
+    await stream_client.connect()
+    await stream_client.login()
+
+    assert first_writer.is_closing()
+    await fake_server.wait_for(lambda: fake_server.open_connections == 1)
+    assert stream_client.connected
+    assert (await stream_client.status()).state == "stopped"
+
+
+async def test_disconnect_not_connected(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test disconnect before connect and disconnect two times."""
+    assert not stream_client.connected
+    await stream_client.disconnect()
+
+    await stream_client.connect()
+    assert stream_client.connected
+
+    await stream_client.disconnect()
+    assert not stream_client.connected
+    await fake_server.wait_for(lambda: fake_server.open_connections == 0)
+
+    await stream_client.disconnect()
+    assert not stream_client.connected
+
+
+async def test_command_not_connected(stream_client: Client) -> None:
+    """Test a command, read and write on a client that is not connected."""
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await stream_client.status()
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await stream_client.login()
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await stream_client.read()
+    with pytest.raises(ConnectError, match=r"^Client is not connected$"):
+        await stream_client.write("status\n")
+
+
+async def test_write_timeout(transport: AsyncMock, client: Client) -> None:
+    """Test the error message of a write timeout and that it closes."""
+    mock_writer: AsyncMock = transport.return_value[1]
+    mock_writer.drain.side_effect = TimeoutError
+
+    await client.connect()
+
+    with pytest.raises(ConnectError) as err:
+        await client.write("status\n")
+
+    assert str(err.value) == "Failed to write: timed out after 10 seconds"
+    assert not client.connected
+    assert mock_writer.close.call_count == 1
+
+
+async def test_write_cancelled(transport: AsyncMock, client: Client) -> None:
+    """Test that a cancelled write closes the connection."""
+    mock_writer: AsyncMock = transport.return_value[1]
+    mock_writer.drain.side_effect = asyncio.CancelledError
+
+    await client.connect()
+
+    with pytest.raises(asyncio.CancelledError):
+        await client.write("status\n")
+
+    assert not client.connected
+    assert mock_writer.close.call_count == 1
+
+
+async def test_read_cancelled(transport: AsyncMock, client: Client) -> None:
+    """Test that a cancelled read closes the connection."""
+    mock_reader: AsyncMock = transport.return_value[0]
+    mock_writer: AsyncMock = transport.return_value[1]
+    mock_reader.readuntil.side_effect = asyncio.CancelledError
+
+    await client.connect()
+
+    with pytest.raises(asyncio.CancelledError):
+        await client.read()
+
+    assert not client.connected
+    assert mock_writer.close.call_count == 1
+
+
+async def test_disconnect_during_command(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test disconnect while a command waits for its response."""
+    client = stream_client_logged_in
+    fake_server.delays["status"] = 0.2
+
+    task = asyncio.create_task(client.status())
+    await fake_server.wait_for(lambda: fake_server.commands == ["status"])
+    await client.disconnect()
+
+    with pytest.raises(ConnectReadError):
+        await task
+
+    assert not client.connected
+
+
+async def test_reconnect_during_read(transport: AsyncMock, client: Client) -> None:
+    """Test that a read that fails after a reconnect keeps the new connection."""
+    old_reader: AsyncMock = transport.return_value[0]
+    old_writer: AsyncMock = transport.return_value[1]
+    new_reader = AsyncMock(spec=asyncio.StreamReader)
+    new_writer = AsyncMock(spec=asyncio.StreamWriter)
+    read_started = asyncio.Event()
+    fail_read = asyncio.Event()
+
+    async def blocked_readuntil(_separator: bytes) -> bytes:
+        read_started.set()
+        await fail_read.wait()
+        raise asyncio.IncompleteReadError(partial=b"", expected=None)
+
+    old_reader.readuntil.side_effect = blocked_readuntil
+    await client.connect()
+    read_task = asyncio.create_task(client.read())
+    await read_started.wait()
+
+    transport.return_value = (new_reader, new_writer)
+    await client.connect()
+    fail_read.set()
+
+    with pytest.raises(ConnectReadError):
+        await read_task
+
+    assert client.connected
+    assert old_writer.close.call_count == 2
+    assert new_writer.close.call_count == 0
+
+
+async def test_concurrent_connect(transport: AsyncMock, client: Client) -> None:
+    """Test that concurrent connects close the first connection."""
+    first = (
+        AsyncMock(spec=asyncio.StreamReader),
+        AsyncMock(spec=asyncio.StreamWriter),
+    )
+    second = (
+        AsyncMock(spec=asyncio.StreamReader),
+        AsyncMock(spec=asyncio.StreamWriter),
+    )
+    connections = iter([first, second])
+    finish_connect = asyncio.Event()
+
+    async def slow_open_connection(
+        **_kwargs: object,
+    ) -> tuple[AsyncMock, AsyncMock]:
+        await finish_connect.wait()
+        return next(connections)
+
+    transport.side_effect = slow_open_connection
+    tasks = [asyncio.create_task(client.connect()) for _ in range(2)]
+    await asyncio.sleep(0)
+    finish_connect.set()
+    await asyncio.gather(*tasks)
+
+    assert first[1].close.call_count == 1
+    assert second[1].close.call_count == 0
+    assert client._writer is second[1]  # noqa: SLF001
+
+
+async def test_disconnect_during_connect(
+    transport: AsyncMock,
+    client: Client,
+) -> None:
+    """Test that a disconnect during a connect waits for the connect."""
+    connect_started = asyncio.Event()
+    finish_connect = asyncio.Event()
+    connection = transport.return_value
+
+    async def slow_open_connection(
+        **_kwargs: object,
+    ) -> tuple[AsyncMock, AsyncMock]:
+        connect_started.set()
+        await finish_connect.wait()
+        return connection
+
+    transport.side_effect = slow_open_connection
+    connect_task = asyncio.create_task(client.connect())
+    await connect_started.wait()
+    disconnect_task = asyncio.create_task(client.disconnect())
+    await asyncio.sleep(0)
+    finish_connect.set()
+    await connect_task
+    await disconnect_task
+
+    assert not client.connected
+    assert connection[1].close.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("side_effect", "message"),
+    [
+        (TimeoutError, "Failed to connect: timed out after 10 seconds"),
+        (
+            TimeoutError(errno.ETIMEDOUT, "Connection timed out"),
+            "Failed to connect: [Errno 110] Connection timed out",
+        ),
+    ],
+)
+async def test_connect_timeout_message(
+    transport: AsyncMock,
+    client: Client,
+    side_effect: BaseException | type[BaseException],
+    message: str,
+) -> None:
+    """Test the messages of a timeout and of an operating system timeout."""
+    transport.side_effect = side_effect
+
+    with pytest.raises(ConnectError) as err:
+        await client.connect()
+
+    assert str(err.value) == message
+
+
+async def test_decode_error_closes_connection(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that a response that fails to decode closes the connection."""
+    fake_server.responses["status"] = b"( new input: file:///a > \xfe.wav )\r\n"
+
+    with pytest.raises(UnicodeDecodeError):
+        await stream_client_logged_in.status()
+
+    assert not stream_client_logged_in.connected

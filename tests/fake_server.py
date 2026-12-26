@@ -6,6 +6,7 @@ The byte sequences are the ones that VLC 3.0.20 sends.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Self
 
 GREETING = b"VLC media player 3.0.20 Vetinari\n"
@@ -54,6 +55,8 @@ class FakeVLCServer:
     - close_on: The command names that make the server close the connection.
 
     The received command lines are in commands. Passwords are not included.
+    The number of client connections that are open is in open_connections.
+    Use wait_for to wait for a change of commands or open_connections.
     """
 
     def __init__(self, password: str) -> None:
@@ -63,6 +66,8 @@ class FakeVLCServer:
         self.delays: dict[str, float] = {}
         self.close_on: set[str] = set()
         self.commands: list[str] = []
+        self.open_connections = 0
+        self._changed = asyncio.Condition()
         self._server: asyncio.Server | None = None
 
     async def __aenter__(self) -> Self:
@@ -89,6 +94,16 @@ class FakeVLCServer:
         self._server.close_clients()
         await self._server.wait_closed()
 
+    async def wait_for(self, predicate: Callable[[], bool]) -> None:
+        """Wait until the predicate is true, at most one second."""
+        async with asyncio.timeout(1), self._changed:
+            await self._changed.wait_for(predicate)
+
+    async def _notify_changed(self) -> None:
+        """Wake the tasks that wait for a change."""
+        async with self._changed:
+            self._changed.notify_all()
+
     @property
     def port(self) -> int:
         """Return the port of the server."""
@@ -101,13 +116,17 @@ class FakeVLCServer:
         writer: asyncio.StreamWriter,
     ) -> None:
         """Handle a client connection."""
+        self.open_connections += 1
+        await self._notify_changed()
         try:
             if await self._login(reader, writer):
                 await self._handle_commands(reader, writer)
         except ConnectionError:
             pass
         finally:
+            self.open_connections -= 1
             writer.close()
+            await self._notify_changed()
 
     async def _login(
         self,
@@ -140,6 +159,7 @@ class FakeVLCServer:
         while line := await reader.readline():
             command = line.decode().rstrip("\n")
             self.commands.append(command)
+            await self._notify_changed()
             name = command.split(" ", maxsplit=1)[0]
 
             if name in self.close_on:

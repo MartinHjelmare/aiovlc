@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from types import TracebackType
 from typing import Literal, Self
 
@@ -57,6 +58,7 @@ class Client:
         self.port = port
         self.timeout = timeout
         self.command_lock = asyncio.Lock()
+        self._connection_lock = asyncio.Lock()
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
 
@@ -74,45 +76,90 @@ class Client:
         """Disconnect the client with context manager."""
         await self.disconnect()
 
+    @property
+    def connected(self) -> bool:
+        """Return True if the client has a connection.
+
+        The client closes the connection when a read or a write fails, times
+        out or is cancelled, because the stream could then hold a response that
+        the next command would read.
+        """
+        return self._writer is not None
+
     async def connect(self) -> None:
-        """Connect the client."""
-        try:
-            self._reader, self._writer = await asyncio.wait_for(
-                asyncio.open_connection(
-                    host=self.host,
-                    port=self.port,
-                ),
-                timeout=self.timeout,
-            )
-        except OSError as err:
-            raise ConnectError(f"Failed to connect: {err}") from err
+        """Connect the client.
+
+        Close the connection first, if there is one.
+        """
+        async with self._connection_lock:
+            if (writer := self._writer) is not None:
+                self._close(writer)
+            try:
+                self._reader, self._writer = await asyncio.wait_for(
+                    asyncio.open_connection(
+                        host=self.host,
+                        port=self.port,
+                    ),
+                    timeout=self.timeout,
+                )
+            except OSError as err:
+                raise ConnectError(
+                    self._error_message("Failed to connect", err),
+                ) from err
 
     async def disconnect(self) -> None:
-        """Disconnect the client."""
-        if self._writer is None:
-            raise RuntimeError("Client is not connected")
-        try:
-            self._writer.close()
-            await asyncio.wait_for(self._writer.wait_closed(), timeout=self.timeout)
-        except OSError:
-            pass
+        """Disconnect the client. Do nothing if the client is not connected."""
+        async with self._connection_lock:
+            if (writer := self._writer) is None:
+                return
+            self._close(writer)
+            with contextlib.suppress(OSError):
+                await asyncio.wait_for(writer.wait_closed(), timeout=self.timeout)
+
+    def _close(self, writer: asyncio.StreamWriter) -> None:
+        """Close a connection without waiting for it to close.
+
+        Clear the reader and the writer only if they are of this connection,
+        because a new connection could have been made during the read or write.
+        """
+        writer.close()
+        if self._writer is writer:
+            self._reader = self._writer = None
+
+    def _error_message(self, action: str, err: OSError) -> str:
+        """Return the message for an error of an action.
+
+        A timeout of asyncio.wait_for has no text, unlike a timeout of the
+        operating system, which has an error number.
+        """
+        if isinstance(err, TimeoutError) and err.errno is None:
+            return f"{action}: timed out after {self.timeout} seconds"
+        return f"{action}: {err}"
 
     async def read(self, read_until: str = TERMINATOR) -> str:
-        """Return a decoded message."""
-        if self._reader is None:
-            raise RuntimeError("Client is not connected")
+        """Return a decoded message.
+
+        Close the connection if the read fails, times out or is cancelled.
+        """
+        reader, writer = self._reader, self._writer
+        if reader is None or writer is None:
+            raise ConnectError("Client is not connected")
 
         try:
-            read = await asyncio.wait_for(
-                self._reader.readuntil(read_until.encode("utf-8")),
-                timeout=self.timeout,
-            )
+            try:
+                read = await asyncio.wait_for(
+                    reader.readuntil(read_until.encode("utf-8")),
+                    timeout=self.timeout,
+                )
+            except BaseException:
+                self._close(writer)
+                raise
         except asyncio.LimitOverrunError as err:
             raise ConnectReadError(err) from err
         except asyncio.IncompleteReadError as err:
             raise ConnectReadError(err, err.partial) from err
         except OSError as err:
-            raise ConnectError(f"Failed to read: {err}") from err
+            raise ConnectError(self._error_message("Failed to read", err)) from err
 
         LOGGER.debug("Bytes read: %s", read)
 
@@ -122,15 +169,22 @@ class Client:
         return read.decode("utf-8")
 
     async def write(self, command: str) -> None:
-        """Write a command to the connection."""
-        if self._writer is None:
-            raise RuntimeError("Client is not connected")
+        """Write a command to the connection.
+
+        Close the connection if the write fails, times out or is cancelled.
+        """
+        if (writer := self._writer) is None:
+            raise ConnectError("Client is not connected")
 
         try:
-            self._writer.write(command.encode("utf-8"))
-            await asyncio.wait_for(self._writer.drain(), timeout=self.timeout)
+            try:
+                writer.write(command.encode("utf-8"))
+                await asyncio.wait_for(writer.drain(), timeout=self.timeout)
+            except BaseException:
+                self._close(writer)
+                raise
         except OSError as err:
-            raise ConnectError(f"Failed to write: {err}") from err
+            raise ConnectError(self._error_message("Failed to write", err)) from err
 
     async def _send_command(self, command: str, *, log_command: bool = True) -> str:
         """Send one command and return the full response, with the prompt.
@@ -141,14 +195,23 @@ class Client:
         that no output line starts with the prompt. A value line that starts
         with the prompt would end the response early, and the next commands
         would then get the wrong responses.
+
+        Close the connection if the command fails before the response is read,
+        because the rest of the response would stay in the stream.
         """
         async with self.command_lock:
+            if (writer := self._writer) is None:
+                raise ConnectError("Client is not connected")
             if log_command:
                 LOGGER.debug("Sending command: %s", command.strip())
-            await self.write(command)
-            response = await self.read(PROMPT)
-            while response != PROMPT and not response.endswith("\r\n" + PROMPT):
-                response += await self.read(PROMPT)
+            try:
+                await self.write(command)
+                response = await self.read(PROMPT)
+                while response != PROMPT and not response.endswith("\r\n" + PROMPT):
+                    response += await self.read(PROMPT)
+            except BaseException:
+                self._close(writer)
+                raise
         return response
 
     async def login(self) -> PasswordOutput:
