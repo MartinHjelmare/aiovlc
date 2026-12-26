@@ -21,6 +21,7 @@ from aiovlc.model.command import (
     NoOutputCommand,
     Password,
     StatsOutput,
+    is_error_line,
 )
 
 
@@ -460,6 +461,17 @@ async def test_get_time_command_error(
         pytest.param(b"silence.wav\r\n> ", "silence.wav", id="playing"),
         pytest.param(b"a\nb.wav\r\n> ", "a\nb.wav", id="line_feed"),
         pytest.param(b"first\r\nsecond\r\n> ", "first\nsecond", id="line_break"),
+        pytest.param(b"Error in x.wav\r\n> ", "Error in x.wav", id="error_in"),
+        pytest.param(
+            b"Unknown command `x.wav\r\n> ",
+            "Unknown command `x.wav",
+            id="unknown_command",
+        ),
+        pytest.param(
+            b"Error in `get_titlex' y\r\n> ",
+            "Error in `get_titlex' y",
+            id="other_command_name",
+        ),
     ],
 )
 async def test_get_title_command(
@@ -2230,6 +2242,85 @@ async def test_failed_command(stream_client_logged_in: Client) -> None:
         "(string expected, got nil)"
     )
     assert (await stream_client_logged_in.status()).state == "stopped"
+
+
+class VolumeUpText(NoOutputCommand):
+    """Represent the volup command with a text argument."""
+
+    prefix = "volup x"
+
+
+async def test_failed_command_with_argument(
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that an error line with the command line and argument raises."""
+    with pytest.raises(CommandError) as err:
+        await VolumeUpText().send(stream_client_logged_in)
+
+    assert str(err.value).startswith("Error in `volup x' lua/intf/cli.lua:442:")
+    assert (await stream_client_logged_in.status()).state == "stopped"
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(b"Error in `get_title' x\r\n> ", id="error_in"),
+        pytest.param(b"Error in `get_title x' x\r\n> ", id="error_in_argument"),
+        pytest.param(b"Unknown command `get_title'. x\r\n> ", id="unknown_command"),
+    ],
+)
+async def test_get_title_error_line(
+    transport: AsyncMock,
+    client_connected: Client,
+    read: bytes,
+) -> None:
+    """Test the limit: a title that is an error line of get_title raises."""
+    mock_reader, _ = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    with pytest.raises(CommandError) as err:
+        await client_connected.get_title()
+
+    assert str(err.value) == read.decode().removesuffix("\r\n> ")
+
+
+@pytest.mark.parametrize(
+    ("line", "command_line", "expected"),
+    [
+        ("Error in `add' lua/intf/cli.lua:185: x", "add\n", True),
+        ("Error in `volume abc' lua/modules/common.lua:207: x", "volume abc\n", True),
+        ("Unknown command `nope'. Type `help' for help.", "nope arg\n", True),
+        ("Error in `add' x", "volume\n", False),
+        ("Error in `addx' x", "add\n", False),
+        ("Unknown command `nope'.", "nopex\n", False),
+        ("Error in x.wav", "get_title\n", False),
+        ("Unknown command `x.wav", "get_title\n", False),
+        ("", "get_title\n", False),
+    ],
+)
+def test_is_error_line_free_text(
+    line: str,
+    command_line: str,
+    expected: bool,  # noqa: FBT001
+) -> None:
+    """Test that only an error line that names the command is an error."""
+    assert is_error_line(line, command_line, free_text=True) is expected
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        # VLC names the main command for the alias gotoitem.
+        ("Error in `goto x' lua/modules/common.lua:16: x", True),
+        ("Unknown command `x'. Type `help' for help.", True),
+        ("Error in x", True),
+        ("x", False),
+        ("", False),
+    ],
+)
+def test_is_error_line(line: str, expected: bool) -> None:  # noqa: FBT001
+    """Test that any error line is an error for a command without free text."""
+    assert is_error_line(line, "gotoitem x\n") is expected
 
 
 async def test_unknown_command(stream_client_logged_in: Client) -> None:
