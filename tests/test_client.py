@@ -73,7 +73,7 @@ async def test_client_disconnect_timeout(transport: AsyncMock) -> None:
     """Test that disconnect does not wait longer than the timeout."""
     mock_writer: AsyncMock = transport.return_value[1]
     mock_writer.wait_closed.side_effect = asyncio.Event().wait
-    client = Client("test-password", timeout=0.01)  # ty: ignore[invalid-argument-type]
+    client = Client("test-password", timeout=0.01)
 
     await client.connect()
     async with asyncio.timeout(1):
@@ -355,7 +355,7 @@ async def test_response_timeout(
     stream_client_logged_in: Client,
 ) -> None:
     """Test that a response slower than the timeout raises an error."""
-    stream_client_logged_in.timeout = 0.05  # ty: ignore[invalid-assignment]
+    stream_client_logged_in.timeout = 0.05
     fake_server.delays["status"] = 0.5
 
     with pytest.raises(ConnectError, match="Failed to read") as err:
@@ -585,7 +585,7 @@ async def test_response_timeout_closes_connection(
     The late response must not be read by the next command.
     """
     client = stream_client_logged_in
-    client.timeout = 0.05  # ty: ignore[invalid-assignment]
+    client.timeout = 0.05
     fake_server.responses |= {"get_length": b"120\r\n", "get_time": b"12\r\n"}
     fake_server.delays["status"] = 0.2
 
