@@ -3,6 +3,7 @@
 Here's an example of how to use the library to connect to a VLC instance:
 
 ```python
+import asyncio
 import logging
 
 from aiovlc.client import Client

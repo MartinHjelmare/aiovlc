@@ -46,6 +46,20 @@ Install this via pip (or your favourite package manager):
 
 `pip install aiovlc`
 
+## Usage
+
+```python
+from aiovlc.client import Client
+
+
+async def print_status() -> None:
+    async with Client("password", host="localhost", port=4212) as vlc_client:
+        await vlc_client.login()
+        print(await vlc_client.status())
+```
+
+The [usage docs](https://aiovlc.readthedocs.io/en/latest/usage.html) have a full example and show how to use the CLI.
+
 ## Credits
 
 [![Copier](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/copier-org/copier/master/img/badge/badge-grayscale-inverted-border-orange.json)](https://github.com/copier-org/copier)
