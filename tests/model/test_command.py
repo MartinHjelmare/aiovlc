@@ -16,7 +16,19 @@ from aiovlc.exceptions import (
     CommandParseError,
     ConnectReadError,
 )
-from aiovlc.model.command import Password
+from aiovlc.model.command import NoOutputCommand, Password
+
+
+class Bogus(NoOutputCommand):
+    """Represent a command that VLC does not know."""
+
+    prefix = "bogus"
+
+
+class AddWithoutItem(NoOutputCommand):
+    """Represent the add command without the playlist item, which VLC refuses."""
+
+    prefix = "add"
 
 
 async def test_add_command(
@@ -454,18 +466,20 @@ async def test_password_command(
 
 
 @pytest.mark.parametrize(
-    ("read", "error", "error_message"),
+    ("read", "error", "error_message", "connected"),
     [
-        ([b"Wrong password\r\n"], AuthError, "Failed to login to VLC."),
+        ([b"Wrong password\r\n"], AuthError, "Failed to login to VLC.", True),
         (
             [b"\r\n", b"Wrong password\r\n"],
             AuthError,
             "Failed to login to VLC.",
+            True,
         ),
         (
             [b"unexpected reply\r\n"],
             CommandError,
             "Unexpected password response: unexpected reply",
+            False,
         ),
     ],
 )
@@ -475,6 +489,7 @@ async def test_password_command_error(
     read: list[bytes],
     error: type[Exception],
     error_message: str,
+    connected: bool,  # noqa: FBT001
 ) -> None:
     """Test the password command errors."""
     password = "test-password"  # noqa: S105
@@ -491,6 +506,8 @@ async def test_password_command_error(
     assert str(err.value) == error_message
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(f"{password}\n".encode())
+    assert client_connected.connected is connected
+    assert mock_writer.close.call_count == (0 if connected else 1)
 
 
 async def test_password_command_connection_closed(
@@ -990,3 +1007,27 @@ async def test_volume_command_error(
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(b"volume\n")
     assert mock_reader.readuntil.call_count == 1
+
+
+async def test_failed_command(stream_client_logged_in: Client) -> None:
+    """Test that the client can be used after a command that fails in VLC."""
+    command = AddWithoutItem()
+
+    with pytest.raises(CommandError) as err:
+        await command.send(stream_client_logged_in)
+
+    assert str(err.value) == (
+        "Error in `add' lua/intf/cli.lua:185: bad argument #1 to 'gmatch' "
+        "(string expected, got nil)"
+    )
+    assert (await stream_client_logged_in.status()).state == "stopped"
+
+
+async def test_unknown_command(stream_client_logged_in: Client) -> None:
+    """Test that the client can be used after an unknown command."""
+    command = Bogus()
+
+    with pytest.raises(CommandError, match="Unknown Command"):
+        await command.send(stream_client_logged_in)
+
+    assert (await stream_client_logged_in.status()).state == "stopped"

@@ -53,6 +53,7 @@ class FakeVLCServer:
       line with an argument has no output if it is not in the responses.
     - delays: The seconds to wait before the response, for each command name.
     - close_on: The command names that make the server close the connection.
+    - welcome: The line that the server sends after the correct password.
 
     The received command lines are in commands. Passwords are not included.
     The number of client connections that are open is in open_connections.
@@ -65,6 +66,7 @@ class FakeVLCServer:
         self.responses = dict(DEFAULT_RESPONSES)
         self.delays: dict[str, float] = {}
         self.close_on: set[str] = set()
+        self.welcome = b"Welcome, Master"
         self.commands: list[str] = []
         self.open_connections = 0
         self._changed = asyncio.Condition()
@@ -142,7 +144,7 @@ class FakeVLCServer:
 
         while line := await reader.readline():
             if line.decode().rstrip("\n") == self.password:
-                writer.write(WONT_ECHO + b"\r\nWelcome, Master\r\n" + PROMPT)
+                writer.write(WONT_ECHO + b"\r\n" + self.welcome + b"\r\n" + PROMPT)
                 await writer.drain()
                 return True
             writer.write(b"\r\nWrong password\r\n" + PASSWORD_PROMPT)

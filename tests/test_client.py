@@ -12,11 +12,17 @@ import pytest
 
 from aiovlc.client import Client
 from aiovlc.exceptions import AuthError, CommandError, ConnectError, ConnectReadError
-from aiovlc.model.command import Command, StatusOutput
+from aiovlc.model.command import NoOutputCommand, StatusOutput
 
 from .conftest import MEDIA_FILE_SECONDS
 from .fake_server import FakeVLCServer
 from .real_vlc import RealVLC
+
+
+class Title(NoOutputCommand):
+    """Represent the title command, with the output ignored."""
+
+    prefix = "title"
 
 
 async def test_client_connect_disconnect(transport: AsyncMock, client: Client) -> None:
@@ -220,12 +226,42 @@ async def test_login_wrong_password_twice(stream_client: Client) -> None:
     for _ in range(2):
         with pytest.raises(AuthError):
             await stream_client.login()
+        assert stream_client.connected
 
     stream_client.password = "test-password"  # noqa: S105
     output = await stream_client.login()
 
     assert output.response == "Welcome, Master"
     assert (await stream_client.status()).state == "stopped"
+
+
+async def test_login_unexpected_reply_closes_connection(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that an unexpected login reply closes the connection."""
+    fake_server.welcome = b"Unexpected reply"
+    await stream_client.connect()
+    await fake_server.wait_for(lambda: fake_server.open_connections == 1)
+
+    with pytest.raises(CommandError) as err:
+        await stream_client.login()
+
+    assert str(err.value) == "Unexpected password response: Unexpected reply"
+
+    assert not stream_client.connected
+    await fake_server.wait_for(lambda: fake_server.open_connections == 0)
+    with pytest.raises(ConnectError) as connect_err:
+        await stream_client.status()
+
+    assert str(connect_err.value) == "Client is not connected"
+    fake_server.welcome = b"Welcome, Master"
+    await stream_client.connect()
+    output = await stream_client.login()
+
+    assert output.response == "Welcome, Master"
+    assert (await stream_client.status()).state == "stopped"
+    assert fake_server.commands == ["status"]
 
 
 async def test_login_concurrent_with_command(
@@ -324,17 +360,6 @@ async def test_command_without_output(
         "volume 300",
         "pause",
     ]
-
-
-async def test_unknown_command(stream_client_logged_in: Client) -> None:
-    """Test that the client can be used after an unknown command."""
-    command = Command[None]()
-    command.prefix = "bogus"
-
-    with pytest.raises(CommandError, match="Unknown Command"):
-        await command.send(stream_client_logged_in)
-
-    assert (await stream_client_logged_in.status()).state == "stopped"
 
 
 async def test_server_closes_connection(
@@ -546,8 +571,7 @@ async def test_ff_byte_at_line_end(
         ),
         "title": b"x\xff\xfe\r\n",
     }
-    command = Command[None]()
-    command.prefix = "title"
+    command = Title()
 
     assert (await client.info()).data == {"data": {"title": "x\ufffd\ufffd"}}
     # The response ends with the value, so the prompt framing needs the line break.

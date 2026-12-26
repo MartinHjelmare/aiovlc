@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 import contextlib
 from dataclasses import dataclass, field
-import re
-from typing import TYPE_CHECKING, Literal, TypeVar
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 from aiovlc.const import LOGGER
 from aiovlc.exceptions import (
@@ -18,7 +18,6 @@ from aiovlc.exceptions import (
 if TYPE_CHECKING:
     from aiovlc.client import Client
 
-T = TypeVar("T")
 DEFAULT_COMMAND_READ_TERMINATOR = "> "
 LINE_BREAKS = ("\r", "\n")
 
@@ -52,13 +51,13 @@ def check_password(password: object) -> str:
 
 
 @dataclass
-class Command[T]:
+class Command[T](ABC):
     """Represent a VLC command."""
 
-    log_command: bool = field(init=False, default=True)
-    prefix: str = field(init=False)
+    log_command: ClassVar[bool] = True
+    prefix: ClassVar[str]
     # Only Password uses it. Client reads each command response to the prompt.
-    read_terminator: str = field(init=False, default=DEFAULT_COMMAND_READ_TERMINATOR)
+    read_terminator: ClassVar[str] = DEFAULT_COMMAND_READ_TERMINATOR
 
     async def send(self, client: Client) -> T:
         """Send the command."""
@@ -75,13 +74,11 @@ class Command[T]:
         LOGGER.debug("Command output: %s", command_output)
 
         if command_output:
-            if re.match(
-                r"Unknown command `.*'\. Type `help' for help\.",
-                command_output[0],
-            ):
+            first_line = command_output[0]
+            if first_line.startswith("Unknown command `"):
                 raise CommandError("Unknown Command")
-            if command_error := re.match(r"Error in.*", command_output[0]):
-                raise CommandError(command_error.group())
+            if first_line.startswith("Error in"):
+                raise CommandError(first_line)
 
         return self.parse_output(command_output)
 
@@ -89,10 +86,9 @@ class Command[T]:
         """Return the full command string."""
         return f"{self.prefix}\n"
 
-    def parse_output(self, output: list[str]) -> T:  # noqa: ARG002
+    @abstractmethod
+    def parse_output(self, output: list[str]) -> T:
         """Parse command output."""
-        # Disable mypy to have cleaner code in child classes.
-        return None  # ty: ignore[invalid-explicit-return]
 
 
 @dataclass
@@ -101,10 +97,17 @@ class CommandOutput:
 
 
 @dataclass
-class Add(Command[None]):
-    """Represent the add command."""
+class NoOutputCommand(Command[None]):
+    """Represent a VLC command without output."""
 
-    prefix = "add"
+    def parse_output(self, output: list[str]) -> None:
+        """Parse command output."""
+
+
+@dataclass
+class PlaylistItemCommand(NoOutputCommand):
+    """Represent a command that adds a playlist item."""
+
     playlist_item: str
 
     def build_command(self) -> str:
@@ -114,23 +117,47 @@ class Add(Command[None]):
 
 
 @dataclass
-class Clear(Command[None]):
+class ModeCommand(NoOutputCommand):
+    """Represent a command that turns a playlist mode on, off or toggles it."""
+
+    VALID_MODES: ClassVar[tuple[str | None, ...]] = (None, "on", "off")
+    mode: Literal["on", "off"] | None = None
+
+    def build_command(self) -> str:
+        """Return the full command string."""
+        if self.mode not in self.VALID_MODES:
+            raise CommandParameterError(f"Parameter mode not in {self.VALID_MODES}")
+        mode = "" if self.mode is None else f" {self.mode}"
+        return f"{self.prefix}{mode}\n"
+
+
+@dataclass
+class Add(PlaylistItemCommand):
+    """Represent the add command."""
+
+    prefix = "add"
+
+
+@dataclass
+class Clear(NoOutputCommand):
     """Represent the clear command."""
 
     prefix = "clear"
 
 
 @dataclass
-class Enqueue(Command[None]):
+class Enqueue(PlaylistItemCommand):
     """Represent the enqueue command."""
 
     prefix = "enqueue"
-    playlist_item: str
 
-    def build_command(self) -> str:
-        """Return the full command string."""
-        playlist_item = check_no_line_break("playlist_item", self.playlist_item)
-        return f"{self.prefix} {playlist_item}\n"
+
+def _parse_integer_output(output: list[str], name: str) -> int:
+    """Parse output with one integer. Empty output is zero."""
+    try:
+        return int(value_string) if (value_string := output[0]) else 0
+    except (IndexError, ValueError) as err:
+        raise CommandParseError(f"Could not get {name}.") from err
 
 
 @dataclass
@@ -148,13 +175,7 @@ class GetLength(Command[GetLengthOutput]):
 
     def parse_output(self, output: list[str]) -> GetLengthOutput:
         """Parse command output."""
-        try:
-            if not (length_string := output[0]):
-                return GetLengthOutput(length=0)
-            length = int(length_string)
-        except (IndexError, ValueError) as err:
-            raise CommandParseError("Could not get length.") from err
-        return GetLengthOutput(length=length)
+        return GetLengthOutput(length=_parse_integer_output(output, "length"))
 
 
 @dataclass
@@ -172,13 +193,7 @@ class GetTime(Command[GetTimeOutput]):
 
     def parse_output(self, output: list[str]) -> GetTimeOutput:
         """Parse command output."""
-        try:
-            if not (time_string := output[0]):
-                return GetTimeOutput(time=0)
-            time = int(time_string)
-        except (IndexError, ValueError) as err:
-            raise CommandParseError("Could not get time.") from err
-        return GetTimeOutput(time=time)
+        return GetTimeOutput(time=_parse_integer_output(output, "time"))
 
 
 @dataclass
@@ -311,105 +326,95 @@ class Password(Command[PasswordOutput]):
         one locked step. Skip the empty lines before the response line. After a
         wrong password, the new password prompt stays in the stream for the next
         login.
+
+        Close the connection if the login fails for another reason than a wrong
+        password, because the stream could then hold the rest of a reply that
+        the next login or command would read.
         """
         # Check the password before the prompt is read,
         # so that a refused password does not consume the prompt.
         check_password(self.password)
         async with client.command_lock:
-            await client.read("Password: ")
-            await client.write(self.build_command())
-            response = ""
-            while not response.strip():
-                response = await client.read(self.read_terminator)
-            password_output = self.parse_output([response.rstrip("\r\n")])
-            if DEFAULT_COMMAND_READ_TERMINATOR in password_output.response:
-                # Older VLC versions put the command prompt on the welcome line.
-                password_output.response = password_output.response.strip(
-                    DEFAULT_COMMAND_READ_TERMINATOR,
-                )
-            else:
-                await client.read(DEFAULT_COMMAND_READ_TERMINATOR)
+            writer = client._writer  # noqa: SLF001
+            try:
+                password_output = await self._login(client)
+            except AuthError:
+                raise
+            except BaseException:
+                if writer is not None:
+                    client._close(writer)  # noqa: SLF001
+                raise
+        return password_output
+
+    async def _login(self, client: Client) -> PasswordOutput:
+        """Read the prompt, write the password and read the response."""
+        await client.read("Password: ")
+        await client.write(self.build_command())
+        response = ""
+        while not response.strip():
+            response = await client.read(self.read_terminator)
+        password_output = self.parse_output([response.rstrip("\r\n")])
+        if DEFAULT_COMMAND_READ_TERMINATOR in password_output.response:
+            # Older VLC versions put the command prompt on the welcome line.
+            password_output.response = password_output.response.strip(
+                DEFAULT_COMMAND_READ_TERMINATOR,
+            )
+        else:
+            await client.read(DEFAULT_COMMAND_READ_TERMINATOR)
         return password_output
 
 
 @dataclass
-class Next(Command[None]):
+class Next(NoOutputCommand):
     """Represent the next command."""
 
     prefix = "next"
 
 
 @dataclass
-class Pause(Command[None]):
+class Pause(NoOutputCommand):
     """Represent the pause command."""
 
     prefix = "pause"
 
 
 @dataclass
-class Play(Command[None]):
+class Play(NoOutputCommand):
     """Represent the play command."""
 
     prefix = "play"
 
 
 @dataclass
-class Prev(Command[None]):
+class Prev(NoOutputCommand):
     """Represent the prev command."""
 
     prefix = "prev"
 
 
 @dataclass
-class Random(Command[None]):
+class Random(ModeCommand):
     """Represent the random command."""
 
     prefix = "random"
-    mode: Literal["on", "off"] | None = None
-    VALID_MODES = (None, "on", "off")
-
-    def build_command(self) -> str:
-        """Return the full command string."""
-        if self.mode not in self.VALID_MODES:
-            raise CommandParameterError(f"Parameter mode not in {self.VALID_MODES}")
-        mode = "" if self.mode is None else f" {self.mode}"
-        return f"{self.prefix}{mode}\n"
 
 
 @dataclass
-class Repeat(Command[None]):
+class Repeat(ModeCommand):
     """Represent the repeat command."""
 
     prefix = "repeat"
-    mode: Literal["on", "off"] | None = None
-    VALID_MODES = (None, "on", "off")
-
-    def build_command(self) -> str:
-        """Return the full command string."""
-        if (_mode := self.mode) not in self.VALID_MODES:
-            raise CommandParameterError(f"Parameter mode not in {self.VALID_MODES}")
-        mode = "" if _mode is None else f" {_mode}"
-        return f"{self.prefix}{mode}\n"
 
 
 @dataclass
-class Loop(Command[None]):
+class Loop(ModeCommand):
     """Represent the loop command."""
 
     prefix = "loop"
-    mode: Literal["on", "off"] | None = None
-    VALID_MODES = (None, "on", "off")
-
-    def build_command(self) -> str:
-        """Return the full command string."""
-        if (_mode := self.mode) not in self.VALID_MODES:
-            raise CommandParameterError(f"Parameter mode not in {self.VALID_MODES}")
-        mode = "" if _mode is None else f" {_mode}"
-        return f"{self.prefix}{mode}\n"
 
 
 @dataclass
-class Seek(Command[None]):
+class Seek(NoOutputCommand):
     """Represent the seek command."""
 
     prefix = "seek"
@@ -458,7 +463,7 @@ class Status(Command[StatusOutput]):
 
 
 @dataclass
-class Stop(Command[None]):
+class Stop(NoOutputCommand):
     """Represent the stop command."""
 
     prefix = "stop"
@@ -487,12 +492,12 @@ class Volume(Command[VolumeOutput]):
 
 
 @dataclass
-class SetVolume(Command[None]):
+class SetVolume(NoOutputCommand):
     """Represent the set volume command."""
 
     prefix = "volume"
     volume: int
-    VALID_VOLUME = range(501)
+    VALID_VOLUME: ClassVar[range] = range(501)
 
     def build_command(self) -> str:
         """Return the full command string."""
