@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Literal
 from unittest.mock import AsyncMock, call
 
@@ -985,18 +987,28 @@ async def test_loop_command_error(
     assert mock_writer.write.call_count == 0
 
 
+@pytest.mark.parametrize(
+    ("seconds", "command_line"),
+    [
+        (10, b"seek 10\n"),
+        (0, b"seek 0\n"),
+        ("7", b"seek 7\n"),
+    ],
+)
 async def test_seek_command(
     transport: AsyncMock,
     client_connected: Client,
+    seconds: Any,
+    command_line: bytes,
 ) -> None:
     """Test the seek command."""
     mock_reader, mock_writer = transport.return_value
     mock_reader.readuntil.return_value = b"> "
 
-    await client_connected.seek(10)
+    await client_connected.seek(seconds)
 
     assert mock_writer.write.call_count == 1
-    assert mock_writer.write.call_args == call(b"seek 10\n")
+    assert mock_writer.write.call_args == call(command_line)
     assert mock_reader.readuntil.call_count == 1
 
 
@@ -1007,6 +1019,23 @@ async def test_seek_command(
         ("abc", "Invalid seconds parameter: 'abc'"),
         (None, "Invalid seconds parameter: None"),
         (float("inf"), "Invalid seconds parameter: inf"),
+        (-1, "Parameter seconds must be 0 or more: -1"),
+        (-5, "Parameter seconds must be 0 or more: -5"),
+        (-0.5, "Parameter seconds must be 0 or more: -0.5"),
+        ("-0.5", "Invalid seconds parameter: '-0.5'"),
+        ("-5", "Parameter seconds must be 0 or more: '-5'"),
+        (Decimal("-0.5"), "Parameter seconds must be 0 or more: Decimal('-0.5')"),
+        (Fraction(-1, 2), "Parameter seconds must be 0 or more: Fraction(-1, 2)"),
+        pytest.param(
+            Fraction(-1, 10**5000),
+            "Parameter seconds must be 0 or more: <Fraction too large to show>",
+            id="negative_fraction_too_large",
+        ),
+        pytest.param(
+            10**5000,
+            "Invalid seconds parameter: <int too large to show>",
+            id="too_large",
+        ),
     ],
 )
 async def test_seek_command_error(

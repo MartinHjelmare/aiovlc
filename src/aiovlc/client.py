@@ -337,7 +337,11 @@ class Client:
         await Loop(mode).send(self)
 
     async def seek(self, seconds: int) -> None:
-        """Send the seek command."""
+        """Send the seek command to go to a position in seconds.
+
+        The seconds are an absolute position, 0 or more.
+        Use seek_relative to move forward or back.
+        """
         await Seek(seconds).send(self)
 
     async def seek_relative(self, seconds: int) -> None:
