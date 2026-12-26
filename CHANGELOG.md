@@ -2,6 +2,34 @@
 
 <!-- version list -->
 
+## v0.10.0 (2026-12-26)
+
+### Bug Fixes
+
+- Do not send a waiting command on a new connection
+  ([#415](https://github.com/MartinHjelmare/aiovlc/pull/415),
+  [`5e7386d`](https://github.com/MartinHjelmare/aiovlc/commit/5e7386dd0896fff3b64d7e8c2842380f47298ab2))
+
+- Include the VLC text in the unknown command error
+  ([#411](https://github.com/MartinHjelmare/aiovlc/pull/411),
+  [`c834fca`](https://github.com/MartinHjelmare/aiovlc/commit/c834fca01f21ba6683debe4388a635a4a2bf5db2))
+
+- Type the client timeout as float ([#412](https://github.com/MartinHjelmare/aiovlc/pull/412),
+  [`b1ac4c3`](https://github.com/MartinHjelmare/aiovlc/commit/b1ac4c3c54d8620bf6108323b0e6aecefa6f05dc))
+
+### Features
+
+- Add sort command ([#417](https://github.com/MartinHjelmare/aiovlc/pull/417),
+  [`14326f6`](https://github.com/MartinHjelmare/aiovlc/commit/14326f6dfc9a1ab184d7504f70c63568267e5987))
+
+- Export the client and the exceptions from the package
+  ([#413](https://github.com/MartinHjelmare/aiovlc/pull/413),
+  [`bfeee31`](https://github.com/MartinHjelmare/aiovlc/commit/bfeee31164656781b8d57caa8ecc86439aadba4d))
+
+- Keep info values as strings ([#414](https://github.com/MartinHjelmare/aiovlc/pull/414),
+  [`883ca5b`](https://github.com/MartinHjelmare/aiovlc/commit/883ca5bf46531b1cb19775bd7e5d0e16047b7df9))
+
+
 ## v0.9.5 (2026-12-26)
 
 ### Bug Fixes
