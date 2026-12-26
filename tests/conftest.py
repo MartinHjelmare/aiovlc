@@ -6,12 +6,16 @@ import asyncio
 from collections.abc import AsyncGenerator, Generator
 import contextlib
 from unittest.mock import AsyncMock, patch
+import wave
 
 import pytest
 
 from aiovlc.client import Client
 
 from .fake_server import FakeVLCServer
+from .real_vlc import RealVLC, run_real_vlc
+
+MEDIA_FILE_SECONDS = 10
 
 
 @pytest.fixture(name="transport")
@@ -65,3 +69,24 @@ async def stream_client_logged_in_fixture(stream_client: Client) -> Client:
     await stream_client.connect()
     await stream_client.login()
     return stream_client
+
+
+@pytest.fixture(name="real_vlc", scope="session")
+def real_vlc_fixture() -> Generator[RealVLC]:
+    """Run a real VLC with the telnet interface, shared by all tests."""
+    with run_real_vlc() as real_vlc:
+        yield real_vlc
+
+
+@pytest.fixture(name="media_file", scope="session")
+def media_file_fixture(real_vlc: RealVLC) -> str:
+    """Write a silent WAV file that the real VLC can read, and return its path."""
+    path = real_vlc.media_dir / "silence.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(8000)
+        wav.writeframes(b"\x00\x00" * 8000 * MEDIA_FILE_SECONDS)
+    # VLC can run as another user than the tests.
+    path.chmod(0o644)
+    return str(path)

@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, call
+from urllib.parse import unquote
 
 import pytest
 
 from aiovlc.client import Client
 from aiovlc.exceptions import AuthError, CommandError, ConnectError, ConnectReadError
-from aiovlc.model.command import Command
+from aiovlc.model.command import Command, StatusOutput
 
+from .conftest import MEDIA_FILE_SECONDS
 from .fake_server import FakeVLCServer
+from .real_vlc import RealVLC
 
 
 async def test_client_connect_disconnect(transport: AsyncMock, client: Client) -> None:
@@ -351,6 +355,45 @@ async def test_connect_refused(
 
     with pytest.raises(ConnectError, match="Failed to connect"):
         await stream_client.connect()
+
+
+async def _wait_for_state(client: Client, state: str) -> StatusOutput:
+    """Poll the status until the player has the state and an input.
+
+    VLC can report the state before the input. Poll for max 5 seconds.
+    """
+    for _ in range(50):
+        status = await client.status()
+        if status.state == state and status.input_loc is not None:
+            return status
+        await asyncio.sleep(0.1)
+    pytest.fail(f"The player status is {status}, not {state} with an input")
+
+
+async def test_real_vlc_playing(real_vlc: RealVLC, media_file: str) -> None:
+    """Test the client against a real VLC that plays a file."""
+    client = Client(real_vlc.password, host=real_vlc.host, port=real_vlc.port)
+    async with client:
+        await client.login()
+        await client.clear()
+        try:
+            await client.add(media_file)
+            status = await _wait_for_state(client, "playing")
+            # VLC gives the file URI without percent-encoding.
+            assert status.input_loc is not None
+            assert unquote(status.input_loc) == unquote(Path(media_file).as_uri())
+            assert (await client.get_length()).length == MEDIA_FILE_SECONDS
+            info = await client.info()
+            assert any(
+                section.get("filename") == Path(media_file).name
+                for section in info.data.values()
+            )
+
+            await client.pause()
+            await _wait_for_state(client, "paused")
+        finally:
+            await client.clear()
+            await client.stop()
 
 
 async def test_prompt_in_output(
