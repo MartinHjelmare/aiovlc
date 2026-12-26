@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.13.0 (2026-12-26)
+
+### Features
+
+- Add title and chapter commands ([#422](https://github.com/MartinHjelmare/aiovlc/pull/422),
+  [`9dacf03`](https://github.com/MartinHjelmare/aiovlc/commit/9dacf03a5acaf1f66249485aa4fe73be45913a08))
+
+
 ## v0.12.0 (2026-12-26)
 
 ### Features
