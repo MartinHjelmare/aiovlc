@@ -968,6 +968,12 @@ async def test_password_command(
             "Unexpected password response: unexpected reply",
             False,
         ),
+        (
+            [b"Shutting down.\r\n"],
+            ConnectError,
+            "VLC is shutting down",
+            False,
+        ),
     ],
 )
 async def test_password_command_error(
