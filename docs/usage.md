@@ -3,6 +3,7 @@
 Here's an example of how to use the library to connect to a VLC instance:
 
 ```python
+import asyncio
 import logging
 
 from aiovlc.client import Client
@@ -52,8 +53,14 @@ if __name__ == "__main__":
     run_client()
 ```
 
-There's also a CLI to test the library.
+There's also a CLI to test the library. Install the `cli` extra to use it:
 
 ```sh
-aiovlc --debug client
+pip install "aiovlc[cli]"
+```
+
+The `client` command connects to VLC, logs in and prints the output of the `status` and `info` commands every 10 seconds. It asks for the password if you do not give the `--password` option. The `--debug` option shows the debug log messages:
+
+```sh
+aiovlc --debug client --host localhost --port 4212
 ```

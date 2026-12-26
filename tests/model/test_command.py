@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 from unittest.mock import AsyncMock, call
 
@@ -13,7 +14,41 @@ from aiovlc.exceptions import (
     CommandError,
     CommandParameterError,
     CommandParseError,
+    ConnectReadError,
 )
+from aiovlc.model.command import Password
+
+
+async def test_add_command(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test the add command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.add("/media/song.mp3")
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"add /media/song.mp3\n")
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r", "\r\n"])
+async def test_add_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    line_break: str,
+) -> None:
+    """Test the add command refuses line breaks in the playlist item."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.add(f"/media/song.mp3{line_break}stop")
+
+    assert str(err.value) == "Parameter playlist_item must not contain line breaks"
+    assert mock_writer.write.call_count == 0
+    assert mock_reader.readuntil.call_count == 0
 
 
 async def test_clear_command(
@@ -29,6 +64,38 @@ async def test_clear_command(
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(b"clear\n")
     assert mock_reader.readuntil.call_count == 1
+
+
+async def test_enqueue_command(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test the enqueue command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.enqueue("/media/song.mp3")
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"enqueue /media/song.mp3\n")
+    assert mock_reader.readuntil.call_count == 1
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r", "\r\n"])
+async def test_enqueue_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    line_break: str,
+) -> None:
+    """Test the enqueue command refuses line breaks in the playlist item."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.enqueue(f"/media/song.mp3{line_break}stop")
+
+    assert str(err.value) == "Parameter playlist_item must not contain line breaks"
+    assert mock_writer.write.call_count == 0
+    assert mock_reader.readuntil.call_count == 0
 
 
 @pytest.mark.parametrize(
@@ -180,18 +247,163 @@ async def test_info_command(
     }
 
 
+@pytest.mark.parametrize(
+    ("read", "data"),
+    [
+        pytest.param(b"> ", {}, id="no_output"),
+        pytest.param(b"\r\n> ", {}, id="empty_line_only"),
+        pytest.param(
+            b"+----[ Meta data ]\r\n\r\n| filename: test.mp3\r\n\r\n> ",
+            {"data": {"filename": "test.mp3"}},
+            id="empty_line",
+        ),
+        pytest.param(
+            (
+                b"+----[ Meta data ]\r\n"
+                b"| no colon\r\n"
+                b"|: x\r\n"
+                b"|:\r\n"
+                b"| filename: test.mp3\r\n"
+                b"> "
+            ),
+            {"data": {"filename": "test.mp3"}},
+            id="value_line_without_colon",
+        ),
+        pytest.param(
+            (
+                b"+----[ Meta data ]\r\n"
+                b"| description: first line\r\n"
+                b"+1 for this\r\n"
+                b"+----\r\n"
+                b"> "
+            ),
+            {"data": {"description": "first line\n+1 for this\n+----"}},
+            id="value_line_break_with_plus",
+        ),
+        pytest.param(
+            (
+                b"+----[ Meta data ]\r\n"
+                b"| description: para one\r\n"
+                b"\r\n"
+                b"para two\r\n"
+                b"| track_number: 3\r\n"
+                b"\r\n"
+                b"> "
+            ),
+            {
+                "data": {
+                    "description": "para one\n\npara two",
+                    "track_number": 3,
+                },
+            },
+            id="value_line_break_with_empty_line",
+        ),
+        pytest.param(
+            b"| filename: test.mp3\r\n+----[ Stream 0 ]\r\n| Type: Audio\r\n> ",
+            {"unknown": {"filename": "test.mp3"}, 0: {"Type": "Audio"}},
+            id="value_line_before_section",
+        ),
+        pytest.param(
+            (
+                b"+----[ Meta data ]\r\n"
+                b"| title: a\r\n"
+                b"+----[ Chapters ]\r\n"
+                b"| name: c\r\n"
+                b"> "
+            ),
+            {"data": {"title": "a"}, "Chapters": {"name": "c"}},
+            id="section_name_with_one_word",
+        ),
+        pytest.param(
+            (
+                b"+----[ Meta data ]\r\n"
+                b"| url: http://x/a\r\n"
+                b"+----[ data ]\r\n"
+                b"| q: 1\r\n"
+                b"> "
+            ),
+            {"data": {"url": "http://x/a", "q": 1}},
+            id="same_section_name_twice",
+        ),
+        pytest.param(
+            (
+                b"+----[ Meta data ]\r\n"
+                b"| description: first line\r\n"
+                b"second line\r\n"
+                b"| title: 2024\r\n"
+                b"part two\r\n"
+                b"| track_number: 3\r\n"
+                b"> "
+            ),
+            {
+                "data": {
+                    "description": "first line\nsecond line",
+                    "title": "2024\npart two",
+                    "track_number": 3,
+                },
+            },
+            id="value_with_line_break",
+        ),
+        pytest.param(
+            (
+                b"unexpected\r\n"
+                b"+----[ Meta data ]\r\n"
+                b"|\r\n"
+                b"unexpected\r\n"
+                b"| filename: test.mp3\r\n"
+                b"+----[ end of stream info ]\r\n"
+                b"unexpected\r\n"
+                b"> "
+            ),
+            {"data": {"filename": "test.mp3"}},
+            id="unexpected_line_without_value_before",
+        ),
+    ],
+)
+async def test_info_command_unusual_output(
+    transport: AsyncMock,
+    client_connected: Client,
+    read: bytes,
+    data: dict[str | int, dict[str, str | int | float]],
+) -> None:
+    """Test the info command with unusual output."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    output = await client_connected.info()
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"info\n")
+    assert mock_reader.readuntil.call_count == 1
+    assert output.data == data
+
+
+@pytest.mark.parametrize(
+    ("read", "error_message"),
+    [
+        (b"+----[\r\n> ", "Unexpected section in info output: +----["),
+        (b"unexpected\r\n> ", "Unexpected line in info output: unexpected"),
+        (
+            b"( audio volume: 256 )\r\n( state playing )\r\n> ",
+            "Unexpected line in info output: ( audio volume: 256 )",
+        ),
+        (b"+----[ ]\r\n> ", "Unexpected section in info output: +----[ ]"),
+    ],
+)
 async def test_info_command_error(
     transport: AsyncMock,
     client_connected: Client,
+    read: bytes,
+    error_message: str,
 ) -> None:
     """Test the info command error."""
     mock_reader, mock_writer = transport.return_value
-    mock_reader.readuntil.return_value = b"unexpected\r\n> "
+    mock_reader.readuntil.return_value = read
 
-    with pytest.raises(CommandError) as err:
+    with pytest.raises(CommandParseError) as err:
         await client_connected.info()
 
-    assert str(err.value) == "Unexpected line in info output: unexpected"
+    assert str(err.value) == error_message
 
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(b"info\n")
@@ -246,11 +458,15 @@ async def test_password_command(
     [
         ([b"Wrong password\r\n"], AuthError, "Failed to login to VLC."),
         (
+            [b"\r\n", b"Wrong password\r\n"],
+            AuthError,
+            "Failed to login to VLC.",
+        ),
+        (
             [b"unexpected reply\r\n"],
             CommandError,
             "Unexpected password response: unexpected reply",
         ),
-        ([b"\r\n"], CommandError, "Empty password response"),
     ],
 )
 async def test_password_command_error(
@@ -275,6 +491,48 @@ async def test_password_command_error(
     assert str(err.value) == error_message
     assert mock_writer.write.call_count == 1
     assert mock_writer.write.call_args == call(f"{password}\n".encode())
+
+
+async def test_password_command_connection_closed(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test that a connection closed after an empty password line raises."""
+    mock_reader, _ = transport.return_value
+    mock_reader.readuntil.side_effect = [
+        b"VLC media player 3.0.9.2 Vetinari\nPassword: ",
+        b"\r\n",
+        asyncio.IncompleteReadError(partial=b"", expected=None),
+    ]
+
+    with pytest.raises(ConnectReadError):
+        await client_connected.login()
+
+
+def test_password_parse_empty_output() -> None:
+    """Test the password command with empty output."""
+    with pytest.raises(CommandError, match="Empty password response"):
+        Password("test-password").parse_output([""])
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r", "\r\n"])
+async def test_password_command_line_break(
+    transport: AsyncMock,
+    line_break: str,
+) -> None:
+    """Test the password command refuses line breaks in the password."""
+    password = f"secret{line_break}stop"
+    client = Client(password)
+    await client.connect()
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(AuthError) as err:
+        await client.login()
+
+    assert str(err.value) == "The password must not contain line breaks."
+    assert "secret" not in str(err.value)
+    assert mock_writer.write.call_count == 0
+    assert mock_reader.readuntil.call_count == 0
 
 
 async def test_pause_command(
@@ -517,6 +775,8 @@ async def test_set_volume_command(
     ("volume", "error", "error_message"),
     [
         ("bad_volume", CommandParameterError, "Invalid volume parameter: bad_volume"),
+        (None, CommandParameterError, "Invalid volume parameter: None"),
+        (float("inf"), CommandParameterError, "Invalid volume parameter: inf"),
         (-1, CommandParameterError, f"Parameter volume not in {range(501)}"),
         (501, CommandParameterError, f"Parameter volume not in {range(501)}"),
     ],
@@ -588,6 +848,40 @@ async def test_status_command(
     assert output.input_loc == input_loc
 
 
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(
+            b"( audio volume: inf )\r\n( state stopped )\r\n> ",
+            id="infinite_volume",
+        ),
+        pytest.param(
+            b"( audio volume: bad )\r\n( state stopped )\r\n> ",
+            id="bad_volume",
+        ),
+        pytest.param(b"( audio volume: 0 )\r\n( state\r\n> ", id="short_state"),
+        pytest.param(b"( audio )\r\n( state stopped )\r\n> ", id="short_volume"),
+        pytest.param(b"( state stopped )\r\n> ", id="missing_line"),
+    ],
+)
+async def test_status_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    read: bytes,
+) -> None:
+    """Test the status command errors."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    with pytest.raises(CommandParseError) as err:
+        await client_connected.status()
+
+    assert str(err.value) == "Could not get status."
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"status\n")
+    assert mock_reader.readuntil.call_count == 1
+
+
 async def test_stop_command(
     transport: AsyncMock,
     client_connected: Client,
@@ -629,3 +923,29 @@ async def test_volume_command(
     assert mock_reader.readuntil.call_count == 1
     assert output
     assert output.audio_volume == audio_volume
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(b"> ", id="missing_line"),
+        pytest.param(b"bad\r\n> ", id="bad_volume"),
+        pytest.param(b"inf\r\n> ", id="infinite_volume"),
+    ],
+)
+async def test_volume_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    read: bytes,
+) -> None:
+    """Test the volume command errors."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = read
+
+    with pytest.raises(CommandParseError) as err:
+        await client_connected.volume()
+
+    assert str(err.value) == "Could not get volume."
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(b"volume\n")
+    assert mock_reader.readuntil.call_count == 1

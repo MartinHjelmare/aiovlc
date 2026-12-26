@@ -184,6 +184,39 @@ async def test_login_wrong_password(stream_client: Client) -> None:
         await stream_client.login()
 
 
+async def test_login_wrong_password_twice(stream_client: Client) -> None:
+    """Test two logins with a wrong password on the same connection."""
+    stream_client.password = "wrong-password"  # noqa: S105
+    await stream_client.connect()
+
+    for _ in range(2):
+        with pytest.raises(AuthError):
+            await stream_client.login()
+
+    stream_client.password = "test-password"  # noqa: S105
+    output = await stream_client.login()
+
+    assert output.response == "Welcome, Master"
+    assert (await stream_client.status()).state == "stopped"
+
+
+async def test_login_concurrent_with_command(
+    fake_server: FakeVLCServer,
+    stream_client: Client,
+) -> None:
+    """Test that a command sent during login waits for the login to finish."""
+    await stream_client.connect()
+
+    output, status = await asyncio.gather(
+        stream_client.login(),
+        stream_client.status(),
+    )
+
+    assert output.response == "Welcome, Master"
+    assert status.state == "stopped"
+    assert fake_server.commands == ["status"]
+
+
 async def test_commands_stopped(
     fake_server: FakeVLCServer,
     stream_client_logged_in: Client,
@@ -361,3 +394,64 @@ async def test_real_vlc_playing(real_vlc: RealVLC, media_file: str) -> None:
         finally:
             await client.clear()
             await client.stop()
+
+
+async def test_prompt_in_output(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test output that contains the prompt in a file name and in a title."""
+    client = stream_client_logged_in
+    fake_server.responses |= {
+        "status": (
+            b"( new input: file:///tmp/w/A > B.wav )\r\n"
+            b"( audio volume: 0 )\r\n"
+            b"( state playing )\r\n"
+        ),
+        "get_length": b"120\r\n",
+        "get_time": b"12\r\n",
+        "info": (
+            b"+----[ Meta data ]\r\n"
+            b"|\r\n"
+            b"| title: Artist > Song> \r\n"
+            b"| filename: A > B.wav\r\n"
+            b"|\r\n"
+            b"+----[ Stream 0 ]\r\n"
+            b"|\r\n"
+            b"| Type: Audio\r\n"
+            b"|\r\n"
+            b"+----[ end of stream info ]\r\n"
+        ),
+    }
+
+    status = await client.status()
+    assert status.input_loc == "file:///tmp/w/A%20>%20B.wav"
+    assert status.state == "playing"
+    assert (await client.get_length()).length == 120
+    assert (await client.info()).data == {
+        "data": {"title": "Artist > Song>", "filename": "A > B.wav"},
+        0: {"Type": "Audio"},
+    }
+    assert (await client.get_time()).time == 12
+
+    assert fake_server.commands == ["status", "get_length", "info", "get_time"]
+
+
+async def test_concurrent_commands(
+    fake_server: FakeVLCServer,
+    stream_client_logged_in: Client,
+) -> None:
+    """Test that concurrent commands each get their own response."""
+    client = stream_client_logged_in
+    fake_server.responses |= {"get_length": b"120\r\n", "get_time": b"12\r\n"}
+    fake_server.delays["get_length"] = 0.05
+
+    length, time, status = await asyncio.gather(
+        client.get_length(),
+        client.get_time(),
+        client.status(),
+    )
+
+    assert length.length == 120
+    assert time.time == 12
+    assert status.state == "stopped"

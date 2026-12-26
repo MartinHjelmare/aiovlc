@@ -2,6 +2,53 @@
 
 <!-- version list -->
 
+## v0.9.1 (2026-12-26)
+
+### Bug Fixes
+
+- Frame responses on prompt at line start
+  ([#404](https://github.com/MartinHjelmare/aiovlc/pull/404),
+  [`b0bc343`](https://github.com/MartinHjelmare/aiovlc/commit/b0bc343bb35823c93e5db2a329c8104744f15716))
+
+
+## v0.9.0 (2026-12-26)
+
+### Bug Fixes
+
+- Add debug option and client subcommand to CLI
+  ([#400](https://github.com/MartinHjelmare/aiovlc/pull/400),
+  [`157ba2c`](https://github.com/MartinHjelmare/aiovlc/commit/157ba2c663a080bb902689d11c84a6991814f3ba))
+
+### Documentation
+
+- Import asyncio in the usage example and add usage to the README
+  ([#402](https://github.com/MartinHjelmare/aiovlc/pull/402),
+  [`05164de`](https://github.com/MartinHjelmare/aiovlc/commit/05164deb2b3badd975b672635ed18d9809214072))
+
+### Breaking Changes
+
+- The CLI client is now a subcommand. Use `aiovlc client --password ...` instead of `aiovlc
+  --password ...`. The library API does not change.
+
+
+## v0.8.3 (2026-12-25)
+
+### Bug Fixes
+
+- Raise parse error for unexpected command output
+  ([#399](https://github.com/MartinHjelmare/aiovlc/pull/399),
+  [`4c03d94`](https://github.com/MartinHjelmare/aiovlc/commit/4c03d9467338c8477d48c6c8be0c9d9fdb357189))
+
+
+## v0.8.2 (2026-12-25)
+
+### Bug Fixes
+
+- Refuse line breaks in command parameters
+  ([#398](https://github.com/MartinHjelmare/aiovlc/pull/398),
+  [`aea2575`](https://github.com/MartinHjelmare/aiovlc/commit/aea25756708f18e824dfe851656ea8bfb62631d6))
+
+
 ## v0.8.1 (2026-12-25)
 
 ### Bug Fixes
