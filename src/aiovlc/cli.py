@@ -1,11 +1,9 @@
 """CLI for the VLC client."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
 import logging
 from typing import Annotated
 
-from rich import print as rich_print
 import typer
 
 from .client import Client
@@ -14,8 +12,6 @@ from .exceptions import AIOVLCError
 from .model.command import Info, Status
 
 app = typer.Typer(no_args_is_help=True)
-
-ClientFactory = Callable[[], Awaitable[Client]]
 
 
 @app.callback()
@@ -42,44 +38,30 @@ def client(
     port: Annotated[int, typer.Option(help="Port of the connection.")] = 4212,
 ) -> None:
     """Start a client."""
-
-    async def client_factory() -> Client:
-        """Return a client."""
-        return Client(password, host=host, port=port)
-
-    run_client(client_factory)
-
-
-def run_client(client_factory: ClientFactory) -> None:
-    """Run a client."""
-    rich_print("Starting client")
+    typer.echo("Starting client")
     try:
-        asyncio.run(start_client(client_factory))
+        asyncio.run(start_client(password, host, port))
     except KeyboardInterrupt:
         pass
     finally:
-        rich_print("Exiting CLI")
+        typer.echo("Exiting CLI")
 
 
-async def start_client(client_factory: ClientFactory) -> None:
+async def start_client(password: str, host: str, port: int) -> None:
     """Start the client."""
-    vlc_client = await client_factory()
-
     try:
-        async with vlc_client:
+        async with Client(password, host=host, port=port) as vlc_client:
             await vlc_client.login()
             await handle_client(vlc_client)
     except AIOVLCError as err:
-        rich_print("Error:", err)
+        typer.echo(f"Error: {err}")
 
 
 async def handle_client(vlc_client: Client) -> None:
     """Handle the client calls."""
     while True:
-        command = Status()
-        output = await command.send(vlc_client)
-        rich_print("Received:", output)
-        info_command = Info()
-        info_output = await info_command.send(vlc_client)
-        rich_print("Received:", info_output)
+        output = await Status().send(vlc_client)
+        typer.echo(f"Received: {output}")
+        info_output = await Info().send(vlc_client)
+        typer.echo(f"Received: {info_output}")
         await asyncio.sleep(10)

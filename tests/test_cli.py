@@ -30,8 +30,22 @@ def vlc_client_fixture() -> Generator[MagicMock]:
     vlc_client.__aenter__ = AsyncMock(return_value=vlc_client)
     vlc_client.__aexit__ = AsyncMock(return_value=None)
     vlc_client.login = AsyncMock()
-    with patch("aiovlc.cli.Client", return_value=vlc_client):
+    with patch("aiovlc.cli.Client", return_value=vlc_client) as client_class:
+        vlc_client.client_class = client_class
         yield vlc_client
+
+
+@pytest.fixture(name="commands")
+def commands_fixture() -> Generator[tuple[AsyncMock, AsyncMock]]:
+    """Mock the commands and the sleep of the client loop."""
+    with (
+        patch("aiovlc.cli.Status") as status_class,
+        patch("aiovlc.cli.Info") as info_class,
+        patch("aiovlc.cli.asyncio.sleep", new=AsyncMock()),
+    ):
+        status_send = status_class.return_value.send = AsyncMock()
+        info_send = info_class.return_value.send = AsyncMock()
+        yield status_send, info_send
 
 
 def test_help() -> None:
@@ -59,7 +73,7 @@ def test_client_help() -> None:
     assert "--port" in result.stdout
 
 
-@pytest.mark.usefixtures("logger_level")
+@pytest.mark.usefixtures("commands", "logger_level")
 @pytest.mark.parametrize(
     ("args", "level"),
     [
@@ -80,3 +94,47 @@ def test_debug(
 
     assert result.exit_code == 0
     assert LOGGER.level == level
+
+
+def test_client(
+    vlc_client: MagicMock,
+    commands: tuple[AsyncMock, AsyncMock],
+) -> None:
+    """The client command logs in and prints the command output."""
+    status_send, info_send = commands
+    status_send.side_effect = ["status-output", AIOVLCError("boom")]
+    info_send.return_value = "info-output"
+
+    result = runner.invoke(
+        app,
+        ["client", "--host", "test-host", "--port", "1234"],
+        input="test-password\n",
+    )
+
+    assert result.exit_code == 0
+    vlc_client.client_class.assert_called_once_with(
+        "test-password",
+        host="test-host",
+        port=1234,
+    )
+    vlc_client.login.assert_awaited_once_with()
+    assert status_send.await_count == 2
+    assert info_send.await_count == 1
+    assert result.stdout.splitlines()[-5:] == [
+        "Starting client",
+        "Received: status-output",
+        "Received: info-output",
+        "Error: boom",
+        "Exiting CLI",
+    ]
+
+
+@pytest.mark.usefixtures("commands")
+def test_client_keyboard_interrupt(vlc_client: MagicMock) -> None:
+    """The client command exits without an error on a keyboard interrupt."""
+    vlc_client.login.side_effect = KeyboardInterrupt
+
+    result = runner.invoke(app, ["client", "--password", "test-password"])
+
+    assert result.exit_code == 0
+    assert result.stdout.splitlines() == ["Starting client", "Exiting CLI"]
