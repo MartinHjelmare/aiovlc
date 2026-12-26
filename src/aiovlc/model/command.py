@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import contextlib
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal, get_args
 
 from aiovlc.const import LOGGER
 from aiovlc.exceptions import (
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 DEFAULT_COMMAND_READ_TERMINATOR = "> "
 LINE_BREAKS = ("\r", "\n")
+SortKey = Literal["id", "title", "artist", "genre", "random", "duration", "album"]
 
 
 def has_line_break(value: str) -> bool:
@@ -471,6 +472,23 @@ class Seek(NoOutputCommand):
                 f"Invalid seconds parameter: {self.seconds!r}",
             ) from err
         return f"{self.prefix} {seconds}\n"
+
+
+@dataclass
+class Sort(NoOutputCommand):
+    """Represent the sort command, which sorts the playlist by a key."""
+
+    prefix = "sort"
+    key: SortKey
+    VALID_KEYS: ClassVar[tuple[SortKey, ...]] = get_args(SortKey)
+
+    def build_command(self) -> str:
+        """Return the full command string."""
+        if self.key not in self.VALID_KEYS:
+            raise CommandParameterError(f"Parameter key not in {self.VALID_KEYS}")
+        # Send the valid key, not the parameter, which could be a str subclass.
+        key = self.VALID_KEYS[self.VALID_KEYS.index(self.key)]
+        return f"{self.prefix} {key}\n"
 
 
 @dataclass

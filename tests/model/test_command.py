@@ -1100,6 +1100,75 @@ async def test_stats_command_error(
 
 
 @pytest.mark.parametrize(
+    "key",
+    ["id", "title", "artist", "genre", "random", "duration", "album"],
+)
+async def test_sort_command(
+    transport: AsyncMock,
+    client_connected: Client,
+    key: Literal["id", "title", "artist", "genre", "random", "duration", "album"],
+) -> None:
+    """Test the sort command."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    await client_connected.sort(key)
+
+    assert mock_writer.write.call_count == 1
+    assert mock_writer.write.call_args == call(f"sort {key}\n".encode())
+    assert mock_reader.readuntil.call_count == 1
+
+
+class InjectingKey(str):
+    """Represent a key that is equal to a valid key, with other text."""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        """Return the key with a second command."""
+        return "title\nplay"
+
+    def __format__(self, format_spec: str) -> str:
+        """Return the key with a second command."""
+        return str(self)
+
+
+async def test_sort_command_str_subclass(
+    transport: AsyncMock,
+    client_connected: Client,
+) -> None:
+    """Test that the sort command sends the valid key, not a str subclass text."""
+    mock_reader, mock_writer = transport.return_value
+    mock_reader.readuntil.return_value = b"> "
+
+    key: Any = InjectingKey("title")
+
+    await client_connected.sort(key)
+
+    assert mock_writer.write.call_args == call(b"sort title\n")
+
+
+@pytest.mark.parametrize("key", ["bogus", "TITLE", None, "title\nplay", "title extra"])
+async def test_sort_command_error(
+    transport: AsyncMock,
+    client_connected: Client,
+    key: Any,
+) -> None:
+    """Test the sort command errors."""
+    mock_reader, mock_writer = transport.return_value
+
+    with pytest.raises(CommandParameterError) as err:
+        await client_connected.sort(key)
+
+    assert str(err.value) == (
+        "Parameter key not in "
+        "('id', 'title', 'artist', 'genre', 'random', 'duration', 'album')"
+    )
+    assert mock_reader.readuntil.call_count == 0
+    assert mock_writer.write.call_count == 0
+
+
+@pytest.mark.parametrize(
     ("read", "audio_volume", "state", "input_loc"),
     [
         (b"( audio volume: 0 )\r\n( state stopped )\r\n> ", 0, "stopped", None),
