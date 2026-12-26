@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v0.11.0 (2026-12-26)
+
+### Features
+
+- Add is_playing, get_title and stats commands
+  ([#418](https://github.com/MartinHjelmare/aiovlc/pull/418),
+  [`787735a`](https://github.com/MartinHjelmare/aiovlc/commit/787735a1bd690587202824f6f0c6c8638b302244))
+
+- Add relative seek, relative volume, volume steps and item options
+  ([#419](https://github.com/MartinHjelmare/aiovlc/pull/419),
+  [`b145f23`](https://github.com/MartinHjelmare/aiovlc/commit/b145f23cda83560df1cb4f73c79353646c6482c7))
+
+
 ## v0.10.0 (2026-12-26)
 
 ### Bug Fixes
