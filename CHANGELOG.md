@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.9.1 (2026-12-26)
+
+### Bug Fixes
+
+- Frame responses on prompt at line start
+  ([#404](https://github.com/MartinHjelmare/aiovlc/pull/404),
+  [`b0bc343`](https://github.com/MartinHjelmare/aiovlc/commit/b0bc343bb35823c93e5db2a329c8104744f15716))
+
+
 ## v0.9.0 (2026-12-26)
 
 ### Bug Fixes
