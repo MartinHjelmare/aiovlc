@@ -97,7 +97,7 @@ jobs:
 
       - name: Checkout commit for release
         run: |
-          git checkout -B ${{ github.ref_name }} ${{ github.sha }}
+          git checkout -B "$GITHUB_REF_NAME" "$GITHUB_SHA"
 
       # On other branches (Renovate push or manual run): dry run of PSR
       - name: Test release
