@@ -114,6 +114,16 @@ $ pytest tests
 
 ## Making a new release
 
-The deployment should be automated and can be triggered from the Semantic Release workflow in GitHub. The next version will be based on [the commit logs](https://python-semantic-release.readthedocs.io/en/latest/commit-log-parsing.html#commit-log-parsing). This is done by [python-semantic-release](https://python-semantic-release.readthedocs.io/en/latest/index.html) via a GitHub action.
+Releases are automated. The `release` job of the [CI workflow](https://github.com/MartinHjelmare/aiovlc/actions/workflows/ci.yml) runs on each push to the `main` branch, and makes a new release if the new commits require one. The next version is based on [the commit logs](https://python-semantic-release.readthedocs.io/en/latest/concepts/commit_parsing.html). This is done by [python-semantic-release](https://python-semantic-release.readthedocs.io/en/latest/index.html) via a GitHub action.
+
+Pull requests don't run the `release` job. To test a change of the release configuration, maintainers can start a dry run manually: run the CI workflow on a branch of this repository, either from the Actions tab ("CI", then "Run workflow") or with the GitHub CLI:
+
+```shell
+$ gh workflow run ci.yml --ref name-of-your-branch
+```
+
+The dry run doesn't publish anything.
+
+Maintainers can also run the workflow manually on the `main` branch, to release commits that have not been released yet.
 
 [gh-issues]: https://github.com/MartinHjelmare/aiovlc/issues
