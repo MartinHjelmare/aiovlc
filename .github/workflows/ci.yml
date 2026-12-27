@@ -6,6 +6,7 @@ on:
       - main
       - "renovate/**"
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.head_ref || github.run_id }}
@@ -77,6 +78,9 @@ jobs:
       - lint
       - commitlint
 
+    # Skip on pull requests. For a dry run, run the workflow manually on a branch
+    # of this repo. On main, a manual run makes a release, the same as a push.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment: release
     concurrency: release
@@ -95,7 +99,7 @@ jobs:
         run: |
           git checkout -B ${{ github.ref_name }} ${{ github.sha }}
 
-      # Do a dry run of PSR
+      # On other branches (Renovate push or manual run): dry run of PSR
       - name: Test release
         uses: python-semantic-release/python-semantic-release@b700dbeb1f431a0fcc30a79f3f0869407fe07278 # v10.7.0
         if: github.ref_name != 'main'
